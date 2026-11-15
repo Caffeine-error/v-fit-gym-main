@@ -1,0 +1,242 @@
+{
+  "project_context": {
+    "name": "V-Fit Gym (Villamor Fitness Gym)",
+    "location": "Danao City 6004, Cebu, Philippines",
+    "app_type": "hybrid_fullstack",
+    "theme_requirement": "Dark black-and-mint green fitness theme, toggleable to light mode"
+  },
+  "typography": {
+    "strategy": "The Performance Pro - Elite Athleticism",
+    "fonts": {
+      "headings": "Bebas Neue",
+      "body": "Manrope",
+      "mono": "JetBrains Mono"
+    },
+    "hierarchy": {
+      "h1": "text-5xl sm:text-6xl md:text-7xl font-bold tracking-tight uppercase",
+      "h2": "text-4xl sm:text-5xl font-bold tracking-tight uppercase",
+      "h3": "text-2xl sm:text-3xl font-semibold uppercase",
+      "h4": "text-xl font-semibold",
+      "body": "text-base leading-relaxed tracking-wide",
+      "labels": "text-xs font-bold tracking-[0.2em] uppercase"
+    }
+  },
+  "colors": {
+    "archetype": "The Performance Pro",
+    "forbidden_colors": [
+      "red"
+    ],
+    "dark_mode": {
+      "background": "#050505",
+      "surface": "#121212",
+      "surface_elevated": "#1A1A1A",
+      "primary": "#10B981",
+      "primary_hover": "#34D399",
+      "text_main": "#F9FAFB",
+      "text_muted": "#9CA3AF",
+      "border": "#27272A"
+    },
+    "light_mode": {
+      "background": "#F9FAFB",
+      "surface": "#FFFFFF",
+      "surface_elevated": "#F3F4F6",
+      "primary": "#059669",
+      "primary_hover": "#047857",
+      "text_main": "#111827",
+      "text_muted": "#4B5563",
+      "border": "#E5E7EB"
+    }
+  },
+  "visual_enhancers": {
+    "borders": "Tactical Minimalism: 1px solid borders for structure. No soft shadows in dark mode, use 2px inner glow or 1px sharp borders.",
+    "corners": "rounded-none or rounded-sm for an aggressive, sharp athletic feel.",
+    "textures": "Subtle noise overlay on dark mode backgrounds to reduce plastic feel.",
+    "hero_overlay": "bg-black/60 to ensure the mint text and stark white text pop over gym imagery."
+  },
+  "layouts": {
+    "marketing_landing": {
+      "structure": [
+        "Hero Section: Dynamic background, bold V-FIT GYM title, primary CTA to 'Register Now'",
+        "Why Choose Us: 'Our coaches actually guide you, even beginners', 'Complete equipment, never crowded', 'Most affordable gym, no hidden fees'",
+        "Plans & Pricing (Bento Grid): Highlight FREE MEMBERSHIP, display all exact plans in PHP (₱)",
+        "Coaching: 'Train now with our coaches!' Section",
+        "Facilities & Floor: Image gallery showcasing the gym",
+        "Hours & Location: Grid with timings and Danao City location",
+        "Payment First Policy: Banner highlighting InstaPay QR (VFitGymDanao)",
+        "Footer: FB/IG links, location, straightforward."
+      ]
+    },
+    "member_area": {
+      "structure": [
+        "Login/Lookup: Mobile No. + Birthday",
+        "Dashboard: Membership status, expiry date, current plan",
+        "History: Check-in history table"
+      ]
+    },
+    "management_dashboard": {
+      "structure": [
+        "Admin Login",
+        "Overview: Revenue summary (₱), Active members count",
+        "Registrations: Pending list to approve/mark paid",
+        "Members List: Data table with search, filter by 'Expiring Soon'",
+        "Check-in System: Quick manual entry for daily walk-ins"
+      ],
+      "style": "High Density Grid, strict hierarchy, maximizing screen space."
+    },
+    "online_registration": {
+      "structure": [
+        "Plan Selection",
+        "Digital Waiver and Release Form: Inputs for personal details",
+        "Signature Pad: Interactive canvas for digital signature",
+        "Submit to Pending: Prompts user to pay via InstaPay/Metrobank"
+      ]
+    }
+  },
+  "business_data": {
+    "brand": {
+      "name": "V-Fit Gym (Villamor Fitness Gym)",
+      "address": "Danao City 6004, Cebu, Philippines",
+      "logo_instructions": "Mint green recolored logo is located at /brand/logo.png. Ensure logo text 'V-FIT' 'GYM' 'VILLAMOR FITNESS GYM' 'DANAO CITY • 6004' is clear."
+    },
+    "pricing_plans": [
+      {
+        "name": "Regular Session",
+        "price": "₱99"
+      },
+      {
+        "name": "Monthly",
+        "price": "₱899",
+        "note": "+₱50 Treadmill per month"
+      },
+      {
+        "name": "Student/Senior Rates",
+        "price": "₱799",
+        "note": "+₱50 Treadmill. No Valid ID No Discount"
+      },
+      {
+        "name": "2 Months",
+        "price": "₱1,800",
+        "tag": "Hot Deals"
+      },
+      {
+        "name": "3 Months",
+        "price": "₱2,500"
+      },
+      {
+        "name": "6 Months Membership",
+        "price": "₱4,800",
+        "note": "FREE WiFi, Treadmill"
+      },
+      {
+        "name": "1 Year Membership",
+        "price": "₱9,500",
+        "note": "FREE WiFi, Treadmill"
+      }
+    ],
+    "coaching_plans": [
+      {
+        "title": "Weight Training",
+        "price": "₱250/session",
+        "features": [
+          "Flexible",
+          "Pay-per-session",
+          "Train as you go"
+        ]
+      },
+      {
+        "title": "30 Days Coaching",
+        "price": "₱2,000 / 30 Days",
+        "features": [
+          "1 Month meal plan",
+          "30 Days weight training program",
+          "Build muscle, lose fat",
+          "Increase Strength",
+          "Valid for 1 Month"
+        ]
+      }
+    ],
+    "hours": {
+      "Mon_Sat": "8AM–8:30PM",
+      "Sun": "8AM–5:30PM"
+    },
+    "payment_policy": "Payment First Policy – No Payment, No Gym. Pay via Metrobank / InstaPay QR (VFitGymDanao).",
+    "socials": {
+      "facebook": "V-Fit Gym Danao",
+      "instagram": "V-Fit Gym Danao"
+    },
+    "fabrication_guardrails": "Do NOT fabricate testimonials, ratings, coach names, or street addresses. Everything must match provided business_data exactly."
+  },
+  "component_name": {
+    "ui_library": "shadcn/ui",
+    "required_components": [
+      "Button",
+      "Card",
+      "Input",
+      "Label",
+      "Table",
+      "Dialog",
+      "Tabs",
+      "Badge",
+      "Select",
+      "Sheet (for mobile nav)"
+    ],
+    "icons": "@phosphor-icons/react or lucide-react (sharp variants prefered)",
+    "signature_pad": "react-signature-canvas (for digital waiver)"
+  },
+  "media": {
+    "image_urls": [
+      {
+        "url": "https://images.unsplash.com/photo-1689877020200-403d8542d95d?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjY2NzV8MHwxfHNlYXJjaHwxfHxneW0lMjBpbnRlcmlvcnxlbnwwfHx8fDE3OTMxNjg0MTR8MA&ixlib=rb-4.1.0&q=85",
+        "category": "Hero Background",
+        "description": "Dark gym filled with machines and weights, perfectly matching the dark mint aesthetic."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1758875568758-daad5146648c?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDQ2NDN8MHwxfHNlYXJjaHwzfHxneW0lMjB0cmFpbmVyfGVufDB8fHx8MTc5MzE2ODQxNHww&ixlib=rb-4.1.0&q=85",
+        "category": "Coaching/Beginners",
+        "description": "Trainer/Coach guiding a gym member, representing 'Our coaches actually guide you'."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1603077492340-e6e62b2a688b?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NjZ8MHwxfHNlYXJjaHwyfHxkdW1iYmVsbHMlMjByYWNrfGVufDB8fHx8MTc5MzE2ODQwN3ww&ixlib=rb-4.1.0&q=85",
+        "category": "Facilities - Free Weights",
+        "description": "Crisp shot of a dumbbell rack, representing complete equipment."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1765728617805-b9f22d64e5b3?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1MTN8MHwxfHNlYXJjaHwzfHxneW0lMjB3ZWlnaHRzJTIwZmxvb3J8ZW58MHx8fHwxNzkzMTY4NDA3fDA&ixlib=rb-4.1.0&q=85",
+        "category": "Facilities - Cardio",
+        "description": "Row of cardio/treadmill machines, highlighting the +₱50 Treadmill add-on and overall equipment."
+      }
+    ],
+    "brand_logo": "/brand/logo.png"
+  },
+  "motion": {
+    "strategy": "Fast, crisp, and powerful. Mimic the quick response of athletic performance.",
+    "hover": "Translate Y by -2px, increase border opacity. Quick transition: transform 0.15s ease-out.",
+    "entrances": "Staggered fade-in-up for pricing bento boxes and facility images."
+  },
+  "accessibility": {
+    "contrast": "Maintain APCA standards. Mint green text (#10B981) must be used on very dark surfaces (#0A0A0A) for readability. Do not use pure transparent headers over images; use a glassmorphism blur.",
+    "focus": "Focus rings must use the primary mint color with offset: focus:ring-2 focus:ring-emerald-500 focus:ring-offset-2 focus:ring-offset-black.",
+    "testing": "All interactive elements MUST have data-testid attributes (e.g., data-testid='hero-register-button')."
+  },
+  "instructions_to_main_agent": [
+    "1. Strict adherence to exact copy: Use provided pricing, business hours, rules, and coaching details VERBATIM.",
+    "2. DO NOT fabricate any testimonials, user reviews, or physical street addresses beyond 'Danao City 6004'. Use honest UI elements.",
+    "3. Implement a Light/Dark Mode toggle. Default to Dark Mode as it perfectly pairs with the black-and-mint brand request.",
+    "4. Use Bebas Neue for all H1/H2/H3 for an aggressive athletic look, and Manrope for body text to maintain legibility.",
+    "5. Use 'react-signature-canvas' for the online membership registration digital waiver step.",
+    "6. Build 3 core layouts: Public Marketing page, Member Lookup area (mobile + birthday login), and Management Dashboard (Admin).",
+    "7. Do NOT use red anywhere in the UI. If you need a danger/error state, use a stark amber/orange or grayscale high-contrast warning.",
+    "8. Use Tailwind emerald-500 (#10B981) as the core 'mint green'.",
+    "9. Ensure you use .js extension for React components (JSX), avoid .tsx since the system specifies javascript as the core stack choice.",
+    "10. For data visualization in the dashboard (Revenue), you can use recharts with a pure mint green stroke."
+  ],
+  "UNIVERSAL_GUIDELINES_FOR_MAIN_AGENT": [
+    "Do not apply universal transition 'transition: all'. Explicitly specify transition properties to avoid breaking transforms.",
+    "Create depth through layered z-index hierarchy and subtle glassmorphism instead of generic flat gray boxes.",
+    "Never use pure black or gray; tint neutral darks with a tiny hint of cool blue or warm orange for depth.",
+    "Use sonner for toast notifications.",
+    "Do NOT center align the app container, leave reading flow natural.",
+    "Do not use generic AI emojis (e.g., 🤖🧠💭). Use Phosphor Icons or Lucide.",
+    "Ensure generous padding inside containers with borders (p-6 or p-8)."
+  ]
+}

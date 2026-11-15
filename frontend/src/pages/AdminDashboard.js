@@ -1,0 +1,84 @@
+import { useCallback, useEffect, useState } from "react";
+import axios from "axios";
+import { LogOut, ExternalLink } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Logo } from "@/components/site/Logo";
+import { ThemeToggle } from "@/components/site/ThemeToggle";
+import { Overview } from "@/components/admin/Overview";
+import { MembersTable } from "@/components/admin/MembersTable";
+import { CheckinsPanel } from "@/components/admin/CheckinsPanel";
+import { ScanPanel } from "@/components/admin/ScanPanel";
+import { ReportsButton } from "@/components/admin/ReportsButton";
+import { useAuth } from "@/context/AuthContext";
+import { API, apiError } from "@/lib/api";
+
+const tabCls = "rounded-none px-3 py-2.5 xs:px-5 text-xs font-bold uppercase tracking-wider data-[state=active]:bg-primary data-[state=active]:text-primary-foreground";
+
+export default function AdminDashboard() {
+  const { user, logout } = useAuth();
+  const [stats, setStats] = useState(null);
+  const [statsError, setStatsError] = useState("");
+  const [tick, setTick] = useState(0);
+
+  const loadStats = useCallback(async () => {
+    setStatsError("");
+    try {
+      const { data } = await axios.get(`${API}/admin/stats`, { withCredentials: true });
+      setStats(data);
+    } catch (error) {
+      setStats(null);
+      setStatsError(apiError(error));
+    }
+  }, []);
+  useEffect(() => { void loadStats(); }, [loadStats, tick]);
+  const refresh = () => setTick((t) => t + 1);
+
+  return (
+    <div className="min-h-screen bg-background" data-testid="admin-dashboard">
+      <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur-xl">
+        <div className="safe-x mx-auto flex max-w-7xl items-center justify-between gap-2 py-3 lg:px-8">
+          <Logo />
+          <div className="flex items-center gap-2 sm:gap-3">
+            <Link to="/" className="hidden items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-primary sm:flex" data-testid="admin-view-site-link">View site <ExternalLink className="h-3.5 w-3.5" /></Link>
+            <ThemeToggle />
+            <button onClick={logout} className="inline-flex items-center gap-2 border border-border px-3 py-2 text-xs font-bold uppercase tracking-wider hover:border-primary" data-testid="admin-logout-button"><LogOut className="h-4 w-4" /> <span className="hidden xs:inline">Log out</span></button>
+          </div>
+        </div>
+      </header>
+      <main className="safe-x mx-auto max-w-7xl py-8 sm:py-10 lg:px-8">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="eyebrow mb-2">Management</p>
+            <h1 className="font-display text-5xl uppercase xs:text-6xl">Front desk</h1>
+            <p className="text-sm text-muted-foreground">Signed in as {user?.email}. Records marked “sample” are demo data.</p>
+          </div>
+          <ReportsButton />
+        </div>
+        <Tabs defaultValue="overview" className="mt-8">
+          <TabsList className="h-auto flex-wrap justify-start gap-1 rounded-none bg-secondary p-1">
+            <TabsTrigger value="overview" className={tabCls} data-testid="tab-overview">Overview</TabsTrigger>
+            <TabsTrigger value="members" className={tabCls} data-testid="tab-members">Members{stats?.pending ? ` (${stats.pending} pending)` : ""}</TabsTrigger>
+            <TabsTrigger value="scan" className={tabCls} data-testid="tab-scan">Scan QR</TabsTrigger>
+            <TabsTrigger value="checkins" className={tabCls} data-testid="tab-checkins">Walk-ins & check-ins</TabsTrigger>
+          </TabsList>
+          <TabsContent value="scan" className="mt-6"><ScanPanel onChange={refresh} /></TabsContent>
+          <TabsContent value="overview" className="mt-6">
+            {stats ? <Overview stats={stats} /> : statsError ? (
+              <div className="border border-border bg-card p-6 text-sm" role="alert">
+                <p className="font-semibold">Dashboard data could not be loaded.</p>
+                <p className="mt-1 text-muted-foreground">{statsError}</p>
+                <button type="button" onClick={() => { void loadStats(); }} className="mt-4 border border-border px-4 py-2 font-bold uppercase tracking-wider hover:border-primary hover:text-primary">
+                  Retry
+                </button>
+              </div>
+            ) : <Skeleton className="h-96" />}
+          </TabsContent>
+          <TabsContent value="members" className="mt-6"><MembersTable onChange={refresh} /></TabsContent>
+          <TabsContent value="checkins" className="mt-6"><CheckinsPanel onChange={refresh} refreshKey={tick} /></TabsContent>
+        </Tabs>
+      </main>
+    </div>
+  );
+}

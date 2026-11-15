@@ -1,0 +1,802 @@
+from dotenv import load_dotenv
+from pathlib import Path
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+import os
+import io
+import re
+import hmac
+import random
+import secrets
+import logging
+from datetime import datetime, timezone, timedelta, date
+from typing import Annotated, List, Optional
+
+import bcrypt
+import jwt
+from bson import ObjectId
+import qrcode
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from motor.motor_asyncio import AsyncIOMotorClient
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, field_validator
+from starlette.middleware.cors import CORSMiddleware
+
+from gym_data import PLANS, PLAN_MAP, COACHING_30, TREADMILL_ADDON
+import emails
+from reports import build_report
+
+client = AsyncIOMotorClient(
+    os.environ["MONGO_URL"],
+    serverSelectionTimeoutMS=int(os.getenv("MONGO_SERVER_SELECTION_TIMEOUT_MS", "5000")),
+)
+db = client[os.environ['DB_NAME']]
+
+app = FastAPI(title="V-Fit Gym API")
+api = APIRouter(prefix="/api")
+logger = logging.getLogger("vfit")
+logging.basicConfig(level=logging.INFO)
+
+JWT_ALGORITHM = "HS256"
+PH_TZ = timezone(timedelta(hours=8))
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").strip().lower() not in {"0", "false", "no"}
+COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
+REGISTRATION_EMAIL_ENABLED = os.getenv("REGISTRATION_EMAIL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def public_base(request: Request) -> str:
+    """Return the configured public frontend origin for QR and email links."""
+    return os.environ["FRONTEND_URL"].rstrip("/")
+
+
+def today_ph() -> date:
+    return datetime.now(PH_TZ).date()
+
+
+# ---------- Mongo helpers ----------
+PyObjectId = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, ObjectId) else v)]
+
+
+class BaseDocument(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+    id: Optional[PyObjectId] = Field(default=None, alias="_id")
+
+    @classmethod
+    def from_mongo(cls, doc: dict):
+        return cls.model_validate(doc)
+
+    def to_mongo(self) -> dict:
+        data = self.model_dump(by_alias=True, exclude={"id"})
+        return data
+
+
+class EmergencyContact(BaseModel):
+    contact_person: str
+    mobile: str
+    address: str
+
+
+class Member(BaseDocument):
+    ref_code: str
+    name: str
+    address: str
+    mobile: str
+    email: Optional[str] = None
+    birthday: str
+    signature: Optional[str] = None
+    qr_token: Optional[str] = None
+    reminder_sent_for: Optional[str] = None
+    email_status: Optional[str] = None
+    emergency: EmergencyContact
+    plan_id: str
+    plan_name: str
+    treadmill: bool = False
+    coaching: bool = False
+    total: int
+    status: str = "pending"
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    paid_at: Optional[str] = None
+    created_at: str
+    sample: bool = False
+
+
+class Payment(BaseDocument):
+    member_id: Optional[str] = None
+    name: str
+    label: str
+    amount: int
+    at: str
+
+
+class CheckIn(BaseDocument):
+    member_id: Optional[str] = None
+    name: str
+    kind: str
+    amount: int = 0
+    at: str
+
+
+def effective_status(m: Member) -> str:
+    if m.status == "active" and m.end_date and m.end_date < today_ph().isoformat():
+        return "expired"
+    return m.status
+
+
+def member_out(m: Member, include_signature=False) -> dict:
+    d = m.model_dump()
+    d["status"] = effective_status(m)
+    if not include_signature:
+        d.pop("signature", None)
+    return d
+
+
+# ---------- Validation ----------
+def normalize_mobile(v: str) -> str:
+    digits = re.sub(r"\D", "", v or "")
+    if digits.startswith("63") and len(digits) == 12:
+        digits = "0" + digits[2:]
+    if not re.fullmatch(r"09\d{9}", digits):
+        raise ValueError("Enter a valid PH mobile number (e.g. 0917 123 4567)")
+    return digits
+
+
+class EmergencyIn(BaseModel):
+    contact_person: str = Field(min_length=2, max_length=120)
+    mobile: str
+    address: str = Field(min_length=3, max_length=300)
+
+    _m = field_validator("mobile")(lambda cls, v: normalize_mobile(v))
+
+
+class RegistrationIn(BaseModel):
+    plan_id: str
+    treadmill: bool = False
+    name: str = Field(min_length=2, max_length=120)
+    address: str = Field(min_length=3, max_length=300)
+    mobile: str
+    email: EmailStr
+    birthday: str
+    signature: str = Field(min_length=50)
+    emergency: EmergencyIn
+    agreed: bool
+
+    _m = field_validator("mobile")(lambda cls, v: normalize_mobile(v))
+
+    @field_validator("birthday")
+    @classmethod
+    def check_bday(cls, v):
+        try:
+            d = date.fromisoformat(v)
+        except ValueError:
+            raise ValueError("Birthday must be a valid date")
+        if d >= today_ph() or d.year < 1900:
+            raise ValueError("Birthday must be in the past")
+        return v
+
+    @field_validator("signature")
+    @classmethod
+    def check_sig(cls, v):
+        if not v.startswith("data:image/png;base64,") or len(v) > 400_000:
+            raise ValueError("Please sign the waiver")
+        return v
+
+
+def compute_total(plan_id: str, treadmill: bool, coaching: bool) -> int:
+    plan = PLAN_MAP[plan_id]
+    total = plan["price"]
+    if treadmill and plan["treadmill_addon"]:
+        total += TREADMILL_ADDON
+    if coaching:
+        total += COACHING_30["price"]
+    return total
+
+
+def new_ref() -> str:
+    return "VF-" + "".join(random.choices("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", k=6))
+
+
+def new_qr_token() -> str:
+    return secrets.token_urlsafe(18)
+
+
+def qr_url(base: str, token: str) -> str:
+    return f"{base}/api/qr/{token}.png"
+
+
+def nice_date(iso: str) -> str:
+    return date.fromisoformat(iso).strftime("%B %d, %Y")
+
+
+async def deliver_email(member_id: str, kind: str, base: str):
+    """Background task: send a templated email to the member on record (never caller-supplied)."""
+    if not emails.EMAIL_ENABLED:
+        status = "disabled"
+        await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
+            "email_status": status, "email_status_at": datetime.now(timezone.utc).isoformat()}})
+        return status
+    try:
+        m = await get_member_or_404(member_id)
+        if not m.email or not m.qr_token:
+            return
+        if kind == "registration":
+            subject, html = emails.registration_email(m, qr_url(base, m.qr_token), base)
+        elif kind == "activation":
+            subject, html = emails.activation_email(m, qr_url(base, m.qr_token), base, nice_date(m.start_date), nice_date(m.end_date))
+        else:
+            days = (date.fromisoformat(m.end_date) - today_ph()).days
+            subject, html = emails.reminder_email(m, qr_url(base, m.qr_token), base, nice_date(m.end_date), days)
+        await emails.send_email(to=m.email, subject=subject, html=html)
+        status = f"{kind} sent"
+    except Exception as e:
+        logger.error(f"Email {kind} for {member_id} failed: {getattr(e, 'detail', e)}")
+        status = f"{kind} failed"
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
+        "email_status": status, "email_status_at": datetime.now(timezone.utc).isoformat()}})
+    return status
+
+
+# ---------- Auth ----------
+def hash_password(p: str) -> str:
+    return bcrypt.hashpw(p.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(p: str, h: str) -> bool:
+    return bcrypt.checkpw(p.encode(), h.encode())
+
+
+def create_token(user_id: str, email: str, kind: str, delta: timedelta) -> str:
+    payload = {"sub": user_id, "email": email, "type": kind, "exp": datetime.now(timezone.utc) + delta}
+    return jwt.encode(payload, os.environ["JWT_SECRET"], algorithm=JWT_ALGORITHM)
+
+
+def set_auth_cookies(response: Response, user_id: str, email: str):
+    response.set_cookie("access_token", create_token(user_id, email, "access", timedelta(hours=8)),
+                        httponly=True, secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=8 * 3600, path="/")
+    response.set_cookie("refresh_token", create_token(user_id, email, "refresh", timedelta(days=7)),
+                        httponly=True, secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=604800, path="/")
+
+
+async def get_current_user(request: Request) -> dict:
+    token = request.cookies.get("access_token")
+    auth = request.headers.get("Authorization", "")
+    if not token and auth.startswith("Bearer "):
+        token = auth[7:]
+    if not token:
+        raise HTTPException(401, "Not authenticated")
+    try:
+        payload = jwt.decode(token, os.environ["JWT_SECRET"], algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(401, "Token expired")
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid token")
+    if payload.get("type") != "access":
+        raise HTTPException(401, "Invalid token type")
+    user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+    if not user:
+        raise HTTPException(401, "User not found")
+    return {"id": str(user["_id"]), "email": user["email"], "name": user.get("name"), "role": user.get("role")}
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+@api.post("/auth/login")
+async def login(body: LoginIn, request: Request, response: Response):
+    email = body.email.strip().lower()
+    ident = f"{request.client.host if request.client else 'x'}:{email}"
+    rec = await db.login_attempts.find_one({"identifier": ident})
+    now = datetime.now(timezone.utc)
+    if rec and rec.get("count", 0) >= 5 and rec.get("locked_until") and rec["locked_until"].replace(tzinfo=timezone.utc) > now:
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+    user = await db.users.find_one({"email": email})
+    if not user or not verify_password(body.password, user["password_hash"]):
+        count = (rec or {}).get("count", 0) + 1
+        upd = {"count": count}
+        if count >= 5:
+            upd["locked_until"] = now + timedelta(minutes=15)
+        await db.login_attempts.update_one({"identifier": ident}, {"$set": upd}, upsert=True)
+        raise HTTPException(401, "Invalid email or password")
+    await db.login_attempts.delete_many({"identifier": ident})
+    set_auth_cookies(response, str(user["_id"]), email)
+    return {"id": str(user["_id"]), "email": email, "name": user.get("name"), "role": user.get("role")}
+
+
+@api.post("/auth/logout")
+async def logout(response: Response):
+    response.delete_cookie("access_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
+    response.delete_cookie("refresh_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
+    return {"ok": True}
+
+
+@api.get("/auth/me")
+async def me(user: dict = Depends(get_current_user)):
+    return user
+
+
+@api.post("/auth/refresh")
+async def refresh(request: Request, response: Response):
+    token = request.cookies.get("refresh_token")
+    if not token:
+        raise HTTPException(401, "No refresh token")
+    try:
+        payload = jwt.decode(token, os.environ["JWT_SECRET"], algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        raise HTTPException(401, "Invalid refresh token")
+    if payload.get("type") != "refresh":
+        raise HTTPException(401, "Invalid token type")
+    user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+    if not user:
+        raise HTTPException(401, "User not found")
+    set_auth_cookies(response, str(user["_id"]), user["email"])
+    return {"ok": True}
+
+
+# ---------- Public ----------
+@api.get("/")
+async def root():
+    return {"message": "V-Fit Gym API"}
+
+
+@api.get("/health")
+async def health():
+    await db.command("ping")
+    return {"status": "ok", "database": "connected"}
+
+
+@api.get("/plans")
+async def plans():
+    return {
+        "plans": PLANS,
+        "treadmill_addon": TREADMILL_ADDON,
+        "email_enabled": emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED,
+    }
+
+
+@api.post("/registrations")
+async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Request):
+    if not body.agreed:
+        raise HTTPException(400, "You must agree to the Waiver and Release")
+    if body.plan_id not in PLAN_MAP:
+        raise HTTPException(400, "Unknown plan")
+    plan = PLAN_MAP[body.plan_id]
+    member = Member(
+        ref_code=new_ref(), name=body.name.strip(), address=body.address.strip(), mobile=body.mobile,
+        email=str(body.email).lower(), birthday=body.birthday, signature=body.signature, qr_token=new_qr_token(),
+        emergency=EmergencyContact(**body.emergency.model_dump()),
+        plan_id=plan["id"], plan_name=plan["name"],
+        treadmill=bool(body.treadmill and plan["treadmill_addon"]), coaching=False,
+        total=compute_total(plan["id"], body.treadmill, False),
+        created_at=datetime.now(timezone.utc).isoformat(),
+        email_status=None if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED else "registration email disabled",
+        email_status_at=None if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED else datetime.now(timezone.utc).isoformat(),
+    )
+    res = await db.members.insert_one(member.to_mongo())
+    member.id = str(res.inserted_id)
+    if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED:
+        tasks.add_task(deliver_email, member.id, "registration", public_base(request))
+    return member_out(member)
+
+
+class LookupIn(BaseModel):
+    mobile: str
+    birthday: str
+
+
+@api.post("/members/lookup")
+async def lookup(body: LookupIn):
+    try:
+        mobile = normalize_mobile(body.mobile)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    docs = await db.members.find({"mobile": mobile, "birthday": body.birthday}).sort("created_at", -1).to_list(20)
+    if not docs:
+        raise HTTPException(404, "No membership found for that mobile number and birthday")
+    members = [Member.from_mongo(d) for d in docs]
+    ids = [m.id for m in members]
+    checkins = await db.checkins.find({"member_id": {"$in": ids}}).sort("at", -1).to_list(30)
+    return {
+        "members": [member_out(m) for m in members],
+        "checkins": [CheckIn.from_mongo(c).model_dump() for c in checkins],
+    }
+
+
+# ---------- Admin ----------
+async def get_member_or_404(member_id: str) -> Member:
+    if not ObjectId.is_valid(member_id):
+        raise HTTPException(404, "Member not found")
+    doc = await db.members.find_one({"_id": ObjectId(member_id)})
+    if not doc:
+        raise HTTPException(404, "Member not found")
+    return Member.from_mongo(doc)
+
+
+@api.get("/admin/members")
+async def admin_members(q: str = "", status: str = "all", _: dict = Depends(get_current_user)):
+    query = {}
+    if q:
+        rx = {"$regex": re.escape(q), "$options": "i"}
+        query["$or"] = [{"name": rx}, {"mobile": rx}, {"ref_code": rx}]
+    docs = await db.members.find(query, {"signature": 0}).sort("created_at", -1).to_list(1000)
+    out = [member_out(Member.from_mongo(d)) for d in docs]
+    soon = (today_ph() + timedelta(days=7)).isoformat()
+    if status == "expiring":
+        out = [m for m in out if m["status"] == "active" and m["end_date"] and m["end_date"] <= soon]
+    elif status != "all":
+        out = [m for m in out if m["status"] == status]
+    return out
+
+
+@api.get("/admin/members/{member_id}")
+async def admin_member(member_id: str, _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    return member_out(m, include_signature=True)
+
+
+@api.post("/admin/members/{member_id}/mark-paid")
+async def mark_paid(member_id: str, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    plan = PLAN_MAP[m.plan_id]
+    today = today_ph()
+    start = today
+    if effective_status(m) == "active" and m.end_date:
+        start = date.fromisoformat(m.end_date) + timedelta(days=1)
+    end = start + timedelta(days=plan["duration_days"] - 1)
+    now = datetime.now(timezone.utc).isoformat()
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
+        "status": "active", "start_date": start.isoformat(), "end_date": end.isoformat(), "paid_at": now}})
+    pay = Payment(member_id=member_id, name=m.name, label=f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""), amount=m.total, at=now)
+    await db.payments.insert_one(pay.to_mongo())
+    tasks.add_task(deliver_email, member_id, "activation", public_base(request))
+    return member_out(await get_member_or_404(member_id))
+
+
+@api.post("/admin/members/{member_id}/checkin")
+async def member_checkin(member_id: str, _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    if effective_status(m) != "active":
+        raise HTTPException(400, "Membership is not active. Payment first — no payment, no gym.")
+    c = CheckIn(member_id=member_id, name=m.name, kind="member", at=datetime.now(timezone.utc).isoformat())
+    res = await db.checkins.insert_one(c.to_mongo())
+    c.id = str(res.inserted_id)
+    return c.model_dump()
+
+
+@api.post("/admin/members/{member_id}/resend-email")
+async def resend_email(member_id: str, request: Request, _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    if not m.email:
+        raise HTTPException(400, "This member has no email on file.")
+    if not emails.EMAIL_ENABLED:
+        raise HTTPException(503, "Email delivery is disabled. Configure SMTP to enable it.")
+    last = (await db.members.find_one({"_id": ObjectId(member_id)}, {"email_resent_at": 1})).get("email_resent_at")
+    now = datetime.now(timezone.utc)
+    if last and now - datetime.fromisoformat(last) < timedelta(seconds=60):
+        raise HTTPException(429, "Email was just sent. Please wait a minute before resending.")
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {"email_resent_at": now.isoformat()}})
+    kind = "activation" if effective_status(m) == "active" else "registration"
+    status = await deliver_email(member_id, kind, public_base(request))
+    if status and status.endswith("failed"):
+        raise HTTPException(502, "Email could not be sent right now. Please try again later.")
+    return {"ok": True, "email": m.email, "kind": kind}
+
+
+@api.delete("/admin/members/{member_id}")
+async def delete_member(member_id: str, _: dict = Depends(get_current_user)):
+    await get_member_or_404(member_id)
+    await db.members.delete_one({"_id": ObjectId(member_id)})
+    return {"ok": True}
+
+
+WALKIN_KINDS = {"regular-session": ("Regular Session", 99), "weight-training": ("Weight Training (Coach)", 250)}
+
+
+class WalkInIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    kind: str
+
+
+@api.post("/admin/walkins")
+async def walkin(body: WalkInIn, _: dict = Depends(get_current_user)):
+    if body.kind not in WALKIN_KINDS:
+        raise HTTPException(400, "Unknown walk-in type")
+    label, amount = WALKIN_KINDS[body.kind]
+    now = datetime.now(timezone.utc).isoformat()
+    c = CheckIn(name=body.name.strip(), kind=label, amount=amount, at=now)
+    res = await db.checkins.insert_one(c.to_mongo())
+    await db.payments.insert_one(Payment(name=c.name, label=label, amount=amount, at=now).to_mongo())
+    c.id = str(res.inserted_id)
+    return c.model_dump()
+
+
+@api.get("/admin/reports")
+async def report(period: str = "daily", day: Optional[str] = None, _: dict = Depends(get_current_user)):
+    if period not in ("daily", "monthly", "yearly"):
+        raise HTTPException(400, "Period must be daily, monthly or yearly")
+    try:
+        d = date.fromisoformat(day) if day else today_ph()
+    except ValueError:
+        raise HTTPException(400, "Invalid date")
+    if period == "daily":
+        start_d, end_d, fname = d, d + timedelta(days=1), d.isoformat()
+    elif period == "monthly":
+        start_d = d.replace(day=1)
+        end_d = (start_d + timedelta(days=32)).replace(day=1)
+        fname = start_d.strftime("%Y-%m")
+    else:
+        start_d, end_d, fname = d.replace(month=1, day=1), d.replace(year=d.year + 1, month=1, day=1), str(d.year)
+    to_utc = lambda x: datetime.combine(x, datetime.min.time(), PH_TZ).astimezone(timezone.utc).isoformat()
+    rng = {"$gte": to_utc(start_d), "$lt": to_utc(end_d)}
+    checkins = [CheckIn.from_mongo(c).model_dump() for c in await db.checkins.find({"at": rng}).sort("at", 1).to_list(100000)]
+    ids = [ObjectId(c["member_id"]) for c in checkins if c.get("member_id") and ObjectId.is_valid(c["member_id"])]
+    refs = {str(m["_id"]): m["ref_code"] for m in await db.members.find({"_id": {"$in": ids}}, {"ref_code": 1}).to_list(100000)}
+    for c in checkins:
+        c["ref_code"] = refs.get(c.get("member_id") or "", "")
+    payments = [Payment.from_mongo(p).model_dump() for p in await db.payments.find({"at": rng}).sort("at", 1).to_list(100000)]
+    regs = []
+    for doc in await db.members.find({"created_at": rng}, {"signature": 0}).sort("created_at", 1).to_list(100000):
+        m = Member.from_mongo(doc)
+        regs.append({"created_at": m.created_at, "ref_code": m.ref_code, "name": m.name, "mobile": m.mobile, "email": m.email,
+                     "plan": m.plan_name + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""),
+                     "total": m.total, "status": effective_status(m)})
+    content = build_report(period, start_d, end_d, checkins, payments, regs)
+    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="V-Fit_{period.capitalize()}_Report_{fname}.xlsx"'})
+
+
+@api.get("/admin/checkins")
+async def admin_checkins(_: dict = Depends(get_current_user)):
+    docs = await db.checkins.find({}).sort("at", -1).to_list(50)
+    return [CheckIn.from_mongo(d).model_dump() for d in docs]
+
+
+@api.get("/admin/stats")
+async def admin_stats(_: dict = Depends(get_current_user)):
+    docs = await db.members.find({}, {"signature": 0}).to_list(5000)
+    member_docs = [d for d in docs if not d.get("sample", False)]
+    members = [member_out(Member.from_mongo(d)) for d in member_docs]
+    t = today_ph()
+    soon = (t + timedelta(days=7)).isoformat()
+    # Revenue in this overview is collected membership revenue for members that
+    # still exist in the database. Walk-ins and payments for deleted/sample
+    # members are intentionally excluded from the membership revenue chart.
+    member_ids = [str(d["_id"]) for d in member_docs]
+
+    def ph_date(iso: str) -> date:
+        return datetime.fromisoformat(iso).astimezone(PH_TZ).date()
+
+    monday = t - timedelta(days=t.weekday())
+    prev_monday = monday - timedelta(days=7)
+    month_start = t.replace(day=1)
+    prev_month_end = month_start - timedelta(days=1)
+    prev_month_start = prev_month_end.replace(day=1)
+    year_start = t.replace(month=1, day=1)
+    prev_year_start = year_start.replace(year=year_start.year - 1)
+    next_year_start = year_start.replace(year=year_start.year + 1)
+
+    def utc_iso(day: date) -> str:
+        return datetime.combine(day, datetime.min.time(), PH_TZ).astimezone(timezone.utc).isoformat()
+
+    payments = []
+    if member_ids:
+        payment_start = min(prev_year_start, prev_monday)
+        payment_end = max(next_year_start, monday + timedelta(days=7))
+        payment_range = {"$gte": utc_iso(payment_start), "$lt": utc_iso(payment_end)}
+        payments = [Payment.from_mongo(p) for p in await db.payments.find(
+            {"member_id": {"$in": member_ids}, "at": payment_range}
+        ).to_list(100000)]
+
+    def total_between(start: date, end: date) -> int:
+        return sum(p.amount for p in payments if start <= ph_date(p.at) < end)
+
+    def buckets(start: date, count: int, step_days: int, label_format: Optional[str]):
+        result = []
+        for index in range(count):
+            bucket_start = start + timedelta(days=index * step_days)
+            bucket_end = bucket_start + timedelta(days=step_days)
+            label = str(bucket_start.day) if label_format is None else bucket_start.strftime(label_format)
+            result.append({"date": bucket_start.isoformat(), "label": label,
+                           "amount": total_between(bucket_start, bucket_end)})
+        return result
+
+    week_data = buckets(monday, 7, 1, "%a")
+    # A month view uses one bar per calendar day, so every payment date remains visible.
+    month_days = (t.replace(day=28) + timedelta(days=4)).replace(day=1) - month_start
+    month_data = buckets(month_start, month_days.days, 1, None)
+    year_data = []
+    for month_index in range(12):
+        start = year_start.replace(month=month_index + 1, day=1)
+        end = start.replace(year=start.year + 1, month=1) if month_index == 11 else start.replace(month=month_index + 2)
+        year_data.append({"date": start.isoformat(), "label": start.strftime("%b"),
+                          "amount": total_between(start, end)})
+
+    revenue_periods = {
+        "week": {"total": total_between(monday, monday + timedelta(days=7)),
+                 "previous_total": total_between(prev_monday, monday), "data": week_data},
+        "month": {"total": total_between(month_start, (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)),
+                  "previous_total": total_between(prev_month_start, month_start), "data": month_data},
+        "year": {"total": total_between(year_start, next_year_start),
+                 "previous_total": total_between(prev_year_start, year_start), "data": year_data},
+    }
+    revenue_today = total_between(t, t + timedelta(days=1))
+    checkins_today = await db.checkins.count_documents({"at": {"$gte": datetime.combine(t, datetime.min.time(), PH_TZ).astimezone(timezone.utc).isoformat()}})
+    return {
+        "active": sum(1 for m in members if m["status"] == "active"),
+        "pending": sum(1 for m in members if m["status"] == "pending"),
+        "pending_amount": sum(m["total"] for m in members if m["status"] == "pending"),
+        "expired": sum(1 for m in members if m["status"] == "expired"),
+        "expiring_soon": sum(1 for m in members if m["status"] == "active" and m["end_date"] and m["end_date"] <= soon),
+        "revenue_month": revenue_periods["month"]["total"],
+        "revenue_today": revenue_today,
+        "checkins_today": checkins_today,
+        "revenue_periods": revenue_periods,
+    }
+
+
+@api.get("/email-preview-tmp")
+async def email_preview_tmp():
+    return Response(content=open("/tmp/email.html").read(), media_type="text/html")
+
+
+@api.api_route("/qr/{token}.png", methods=["GET", "HEAD"])
+async def qr_image(token: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token) or not await db.members.find_one({"qr_token": token}, {"_id": 1}):
+        raise HTTPException(404, "QR not found")
+    img = qrcode.make(f"VFIT:{token}", box_size=14, border=4)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+
+
+class ScanIn(BaseModel):
+    code: str = Field(min_length=3, max_length=200)
+
+
+@api.post("/admin/scan")
+async def scan(body: ScanIn, _: dict = Depends(get_current_user)):
+    code = body.code.strip()
+    token = code[5:] if code.upper().startswith("VFIT:") else code
+    doc = await db.members.find_one({"$or": [{"qr_token": token}, {"ref_code": code.upper()}]}, {"signature": 0})
+    if not doc:
+        raise HTTPException(404, "QR code not recognised. Not a V-Fit member code.")
+    m = Member.from_mongo(doc)
+    status = effective_status(m)
+    t = today_ph()
+    days_left = (date.fromisoformat(m.end_date) - t).days + 1 if m.end_date and status == "active" else 0
+    result = {"member": member_out(m), "status": status, "days_left": days_left,
+              "expiring_soon": status == "active" and days_left <= 7, "checked_in": False, "already_checked_in": False}
+    if status == "active":
+        recent = await db.checkins.find_one({"member_id": m.id, "at": {"$gte": (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()}})
+        if recent:
+            result["already_checked_in"] = True
+            result["checked_in_at"] = recent["at"]
+        else:
+            c = CheckIn(member_id=m.id, name=m.name, kind="member", at=datetime.now(timezone.utc).isoformat())
+            await db.checkins.insert_one(c.to_mongo())
+            result["checked_in"] = True
+            result["checked_in_at"] = c.at
+    return result
+
+
+async def run_expiry_reminders(base: str):
+    target = (today_ph() + timedelta(days=3)).isoformat()
+    docs = await db.members.find({"status": "active", "end_date": target, "email": {"$ne": None},
+                                  "reminder_sent_for": {"$ne": target}}, {"_id": 1}).to_list(1000)
+    for d in docs:
+        await db.members.update_one({"_id": d["_id"]}, {"$set": {"reminder_sent_for": target}})
+        await deliver_email(str(d["_id"]), "reminder", base)
+    logger.info(f"Expiry reminders queued for {len(docs)} member(s) ending {target}")
+
+
+@api.post("/cron/expiry-reminders")
+async def cron_expiry_reminders(request: Request, tasks: BackgroundTasks):
+    # Cron endpoints must ack 2xx immediately; enqueue/background the actual work.
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer ") or not hmac.compare_digest(auth[7:], os.environ["WEBHOOK_CRON_SECRET"]):
+        raise HTTPException(401, "Unauthorized")
+    try:
+        envelope = await request.json()
+    except Exception:
+        envelope = {}
+    if not isinstance(envelope, dict):
+        raise HTTPException(400, "Invalid body")
+    run_id = request.headers.get("X-Webhook-Id") or envelope.get("run_id") or f"manual-{datetime.now(timezone.utc).isoformat()}"
+    try:
+        await db.cron_runs.insert_one({"_id": run_id, "job": "expiry-reminders", "at": datetime.now(timezone.utc).isoformat()})
+    except Exception:
+        return {"ok": True, "duplicate": True}
+    tasks.add_task(run_expiry_reminders, public_base(request))
+    return {"ok": True, "accepted": True}
+
+
+app.include_router(api)
+
+cors_origins = {
+    origin.strip().rstrip("/")
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+}
+cors_origins.update({
+    os.environ["FRONTEND_URL"].rstrip("/"),
+})
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=sorted(cors_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------- Startup ----------
+async def seed_admin():
+    email = os.environ["ADMIN_EMAIL"].lower()
+    pwd = os.environ["ADMIN_PASSWORD"]
+    existing = await db.users.find_one({"email": email})
+    if existing is None:
+        await db.users.insert_one({"email": email, "password_hash": hash_password(pwd), "name": "V-Fit Management",
+                                   "role": "admin", "created_at": datetime.now(timezone.utc)})
+    elif not verify_password(pwd, existing["password_hash"]):
+        await db.users.update_one({"email": email}, {"$set": {"password_hash": hash_password(pwd)}})
+
+
+async def seed_sample_members():
+    if await db.members.count_documents({}) > 0:
+        return
+    t = today_ph()
+    samples = [
+        ("Juan Dela Cruz", "monthly", True, False, -10, "09171234567", "1995-03-14"),
+        ("Maria Santos", "student-senior", False, False, -27, "09281234567", "2003-08-22"),
+        ("Mark Villanueva", "3-months", False, True, -40, "09391234567", "1990-11-02"),
+        ("Kristine Bautista", "6-months", False, False, -5, "09451234567", "1998-01-30"),
+        ("Paolo Garcia", "monthly", False, False, -45, "09561234567", "1988-06-09"),
+        ("Ana Reyes", "1-year", False, False, None, "09671234567", "2000-12-25"),
+    ]
+    for name, pid, tread, coach, start_off, mobile, bday in samples:
+        plan = PLAN_MAP[pid]
+        created = datetime.now(timezone.utc) - timedelta(days=abs(start_off or 0) + 1)
+        m = Member(ref_code=new_ref(), name=name, address="Danao City, Cebu (sample)", mobile=mobile, birthday=bday,
+                   qr_token=new_qr_token(), emergency=EmergencyContact(contact_person="Sample Contact", mobile="09170000000", address="Danao City, Cebu"),
+                   plan_id=pid, plan_name=plan["name"], treadmill=tread and plan["treadmill_addon"], coaching=coach,
+                   total=compute_total(pid, tread, coach), created_at=created.isoformat(), sample=True)
+        if start_off is not None:
+            s = t + timedelta(days=start_off)
+            m.status = "active"
+            m.start_date = s.isoformat()
+            m.end_date = (s + timedelta(days=plan["duration_days"] - 1)).isoformat()
+            paid = datetime.combine(s, datetime.min.time(), PH_TZ).replace(hour=9).astimezone(timezone.utc)
+            m.paid_at = paid.isoformat()
+        res = await db.members.insert_one(m.to_mongo())
+        if m.paid_at:
+            await db.payments.insert_one(Payment(member_id=str(res.inserted_id), name=name, label=plan["name"], amount=m.total, at=m.paid_at).to_mongo())
+        if m.status == "active" and m.end_date >= t.isoformat():
+            for back in (0, 1, 3):
+                at = datetime.now(timezone.utc) - timedelta(days=back, hours=random.randint(1, 5))
+                await db.checkins.insert_one(CheckIn(member_id=str(res.inserted_id), name=name, kind="member", at=at.isoformat()).to_mongo())
+    for back in range(6):
+        for _ in range(random.randint(2, 5)):
+            at = datetime.now(timezone.utc) - timedelta(days=back, hours=random.randint(0, 6))
+            label, amount = random.choice(list(WALKIN_KINDS.values()))
+            await db.payments.insert_one(Payment(name="Walk-in (sample)", label=label, amount=amount, at=at.isoformat()).to_mongo())
+
+
+@app.on_event("startup")
+async def startup():
+    await db.users.create_index("email", unique=True)
+    await db.login_attempts.create_index("identifier")
+    await db.members.create_index([("mobile", 1), ("birthday", 1)])
+    await db.members.create_index("qr_token")
+    await seed_admin()
+    if os.getenv("SEED_SAMPLE_DATA", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        await seed_sample_members()
+    async for d in db.members.find({"qr_token": None}, {"_id": 1}):
+        await db.members.update_one({"_id": d["_id"]}, {"$set": {"qr_token": new_qr_token()}})
+
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
