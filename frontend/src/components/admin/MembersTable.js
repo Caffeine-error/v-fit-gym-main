@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
-import { Search, Eye, BadgeCheck, LogIn, Trash2, Mail } from "lucide-react";
+import { Search, Eye, BadgeCheck, LogIn, Trash2, MessageSquareText } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -100,7 +100,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
                 <TableCell>
                   <div className="flex flex-wrap justify-end gap-2">
                     <IconBtn icon={Eye} label="View waiver" onClick={() => setViewId(m.id)} testid={`view-${m.ref_code}`} />
-                    {m.email && <IconBtn icon={Mail} label={`Resend email & QR to ${m.email}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-email`, {}, opts), `Email with QR code sent to ${m.email}`)} testid={`resend-email-${m.ref_code}`} />}
+                    {m.sms_consent && <IconBtn icon={MessageSquareText} label={`Resend SMS to ${m.mobile}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-sms`, {}, opts), `SMS update sent to ${m.mobile}`)} testid={`resend-sms-${m.ref_code}`} />}
                     {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/mark-paid`, {}, opts), `${m.name} is now active`)} testid={`mark-paid-${m.ref_code}`} />}
                     {m.status === "active" && <IconBtn icon={LogIn} label="Check in" onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/checkin`, {}, opts), `${m.name} checked in`)} testid={`checkin-${m.ref_code}`} />}
                     <IconBtn icon={Trash2} label="Delete" onClick={() => setDelRow(m)} testid={`delete-${m.ref_code}`} />

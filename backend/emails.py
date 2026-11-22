@@ -30,6 +30,16 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", str(SMTP_PORT == 465)).strip().lower() in {"1", "true", "yes", "on"}
 SMTP_STARTTLS = os.getenv("SMTP_STARTTLS", str(SMTP_PORT == 587)).strip().lower() in {"1", "true", "yes", "on"}
 
+
+def is_configured() -> bool:
+    """Whether email delivery is enabled and has the minimum SMTP configuration."""
+    return bool(
+        EMAIL_ENABLED
+        and SMTP_HOST
+        and EMAIL_FROM_ADDRESS
+        and bool(SMTP_USERNAME) == bool(SMTP_PASSWORD)
+    )
+
 # ---------- Guardrail gate (from playbook, unchanged) ----------
 _SHORTENERS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "goo.gl", "rebrand.ly")
 _CRED_ASK = ("reply with your password", "reply with the code", "send your password", "cvv",

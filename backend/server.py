@@ -11,6 +11,7 @@ import hmac
 import random
 import secrets
 import logging
+import asyncio
 from datetime import datetime, timezone, timedelta, date
 from typing import Annotated, List, Optional
 
@@ -25,6 +26,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 from gym_data import PLANS, PLAN_MAP, COACHING_30, TREADMILL_ADDON
 import emails
+import sms
 from reports import build_report
 
 client = AsyncIOMotorClient(
@@ -43,6 +45,10 @@ PH_TZ = timezone(timedelta(hours=8))
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").strip().lower() not in {"0", "false", "no"}
 COOKIE_SAMESITE = "none" if COOKIE_SECURE else "lax"
 REGISTRATION_EMAIL_ENABLED = os.getenv("REGISTRATION_EMAIL_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def registration_email_ready() -> bool:
+    return REGISTRATION_EMAIL_ENABLED and emails.is_configured()
 
 
 def public_base(request: Request) -> str:
@@ -88,6 +94,9 @@ class Member(BaseDocument):
     qr_token: Optional[str] = None
     reminder_sent_for: Optional[str] = None
     email_status: Optional[str] = None
+    sms_consent: bool = False
+    sms_status: Optional[str] = None
+    sms_status_at: Optional[str] = None
     emergency: EmergencyContact
     plan_id: str
     plan_name: str
@@ -161,6 +170,7 @@ class RegistrationIn(BaseModel):
     signature: str = Field(min_length=50)
     emergency: EmergencyIn
     agreed: bool
+    sms_consent: bool = False
 
     _m = field_validator("mobile")(lambda cls, v: normalize_mobile(v))
 
@@ -216,6 +226,11 @@ async def deliver_email(member_id: str, kind: str, base: str):
         await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
             "email_status": status, "email_status_at": datetime.now(timezone.utc).isoformat()}})
         return status
+    if not emails.is_configured():
+        status = "not configured"
+        await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
+            "email_status": status, "email_status_at": datetime.now(timezone.utc).isoformat()}})
+        return status
     try:
         m = await get_member_or_404(member_id)
         if not m.email or not m.qr_token:
@@ -234,6 +249,35 @@ async def deliver_email(member_id: str, kind: str, base: str):
         status = f"{kind} failed"
     await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
         "email_status": status, "email_status_at": datetime.now(timezone.utc).isoformat()}})
+    return status
+
+
+def sms_message(m: Member, kind: str) -> str:
+    first_name = m.name.strip().split()[0]
+    if kind == "registration":
+        return f"V-Fit Gym: Hi {first_name}, your {m.plan_name} registration is recorded and payment is pending. Ref {m.ref_code}. Please pay at the front desk."
+    if kind == "activation":
+        return f"V-Fit Gym: Payment confirmed, {first_name}. Your {m.plan_name} membership is active until {nice_date(m.end_date)}. Ref {m.ref_code}."
+    return f"V-Fit Gym: Hi {first_name}, your {m.plan_name} membership expires on {nice_date(m.end_date)}. Visit the front desk to renew. Ref {m.ref_code}."
+
+
+async def deliver_sms(member_id: str, kind: str):
+    """Send an opted-in transactional SMS and record its delivery submission status."""
+    status = "not configured"
+    try:
+        m = await get_member_or_404(member_id)
+        if not m.sms_consent:
+            status = "not requested"
+        elif not sms.is_configured():
+            status = "not configured"
+        else:
+            sid = await asyncio.to_thread(sms.send_sms, m.mobile, sms_message(m, kind))
+            status = f"{kind} accepted ({sid})"
+    except Exception as e:
+        logger.error("SMS %s for member %s failed: %s", kind, member_id, e)
+        status = f"{kind} failed"
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
+        "sms_status": status, "sms_status_at": datetime.now(timezone.utc).isoformat()}})
     return status
 
 
@@ -301,8 +345,15 @@ async def login(body: LoginIn, request: Request, response: Response):
         await db.login_attempts.update_one({"identifier": ident}, {"$set": upd}, upsert=True)
         raise HTTPException(401, "Invalid email or password")
     await db.login_attempts.delete_many({"identifier": ident})
-    set_auth_cookies(response, str(user["_id"]), email)
-    return {"id": str(user["_id"]), "email": email, "name": user.get("name"), "role": user.get("role")}
+    result = {"id": str(user["_id"]), "email": email, "name": user.get("name"), "role": user.get("role")}
+    if request.headers.get("X-VFit-Client") == "capacitor":
+        # Capacitor's local app origin and the gym PC's LAN origin are cross-site,
+        # so browser cookies are not reliable for this native client. Keep its
+        # short-lived token in app memory and use the existing Bearer auth path.
+        result["access_token"] = create_token(str(user["_id"]), email, "access", timedelta(hours=8))
+    else:
+        set_auth_cookies(response, str(user["_id"]), email)
+    return result
 
 
 @api.post("/auth/logout")
@@ -348,16 +399,17 @@ async def health():
 
 
 @api.get("/plans")
-async def plans():
+async def plans(_: dict = Depends(get_current_user)):
     return {
         "plans": PLANS,
         "treadmill_addon": TREADMILL_ADDON,
-        "email_enabled": emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED,
+        "email_enabled": registration_email_ready(),
+        "sms_enabled": sms.is_configured(),
     }
 
 
 @api.post("/registrations")
-async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Request):
+async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
     if not body.agreed:
         raise HTTPException(400, "You must agree to the Waiver and Release")
     if body.plan_id not in PLAN_MAP:
@@ -371,13 +423,18 @@ async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Reques
         treadmill=bool(body.treadmill and plan["treadmill_addon"]), coaching=False,
         total=compute_total(plan["id"], body.treadmill, False),
         created_at=datetime.now(timezone.utc).isoformat(),
-        email_status=None if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED else "registration email disabled",
-        email_status_at=None if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED else datetime.now(timezone.utc).isoformat(),
+        email_status=None if registration_email_ready() else "not configured",
+        email_status_at=None if registration_email_ready() else datetime.now(timezone.utc).isoformat(),
+        sms_consent=body.sms_consent,
+        sms_status="queued" if body.sms_consent and sms.is_configured() else ("not configured" if body.sms_consent else "not requested"),
+        sms_status_at=datetime.now(timezone.utc).isoformat(),
     )
     res = await db.members.insert_one(member.to_mongo())
     member.id = str(res.inserted_id)
-    if emails.EMAIL_ENABLED and REGISTRATION_EMAIL_ENABLED:
+    if registration_email_ready():
         tasks.add_task(deliver_email, member.id, "registration", public_base(request))
+    if body.sms_consent and sms.is_configured():
+        tasks.add_task(deliver_sms, member.id, "registration")
     return member_out(member)
 
 
@@ -387,7 +444,7 @@ class LookupIn(BaseModel):
 
 
 @api.post("/members/lookup")
-async def lookup(body: LookupIn):
+async def lookup(body: LookupIn, _: dict = Depends(get_current_user)):
     try:
         mobile = normalize_mobile(body.mobile)
     except ValueError as e:
@@ -451,6 +508,8 @@ async def mark_paid(member_id: str, tasks: BackgroundTasks, request: Request, _:
     pay = Payment(member_id=member_id, name=m.name, label=f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""), amount=m.total, at=now)
     await db.payments.insert_one(pay.to_mongo())
     tasks.add_task(deliver_email, member_id, "activation", public_base(request))
+    if m.sms_consent and sms.is_configured():
+        tasks.add_task(deliver_sms, member_id, "activation")
     return member_out(await get_member_or_404(member_id))
 
 
@@ -470,8 +529,10 @@ async def resend_email(member_id: str, request: Request, _: dict = Depends(get_c
     m = await get_member_or_404(member_id)
     if not m.email:
         raise HTTPException(400, "This member has no email on file.")
-    if not emails.EMAIL_ENABLED:
-        raise HTTPException(503, "Email delivery is disabled. Configure SMTP to enable it.")
+    if not emails.EMAIL_ENABLED or not REGISTRATION_EMAIL_ENABLED:
+        raise HTTPException(503, "Registration email delivery is disabled. Enable it in backend/.env.")
+    if not emails.is_configured():
+        raise HTTPException(503, "SMTP is incomplete. Add the SMTP app password and sender settings in backend/.env.")
     last = (await db.members.find_one({"_id": ObjectId(member_id)}, {"email_resent_at": 1})).get("email_resent_at")
     now = datetime.now(timezone.utc)
     if last and now - datetime.fromisoformat(last) < timedelta(seconds=60):
@@ -482,6 +543,25 @@ async def resend_email(member_id: str, request: Request, _: dict = Depends(get_c
     if status and status.endswith("failed"):
         raise HTTPException(502, "Email could not be sent right now. Please try again later.")
     return {"ok": True, "email": m.email, "kind": kind}
+
+
+@api.post("/admin/members/{member_id}/resend-sms")
+async def resend_sms(member_id: str, _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    if not m.sms_consent:
+        raise HTTPException(400, "The member has not opted in to SMS updates.")
+    if not sms.is_configured():
+        raise HTTPException(503, "SMS delivery is not configured. Set up the SMS provider first.")
+    last = (await db.members.find_one({"_id": ObjectId(member_id)}, {"sms_resent_at": 1})).get("sms_resent_at")
+    now = datetime.now(timezone.utc)
+    if last and now - datetime.fromisoformat(last) < timedelta(seconds=60):
+        raise HTTPException(429, "An SMS was just sent. Please wait a minute before resending.")
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {"sms_resent_at": now.isoformat()}})
+    kind = "activation" if effective_status(m) == "active" else "registration"
+    status = await deliver_sms(member_id, kind)
+    if status.endswith("failed"):
+        raise HTTPException(502, "SMS could not be sent right now. Please try again later.")
+    return {"ok": True, "mobile": m.mobile, "kind": kind, "status": status}
 
 
 @api.delete("/admin/members/{member_id}")
@@ -636,11 +716,6 @@ async def admin_stats(_: dict = Depends(get_current_user)):
     }
 
 
-@api.get("/email-preview-tmp")
-async def email_preview_tmp():
-    return Response(content=open("/tmp/email.html").read(), media_type="text/html")
-
-
 @api.api_route("/qr/{token}.png", methods=["GET", "HEAD"])
 async def qr_image(token: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", token) or not await db.members.find_one({"qr_token": token}, {"_id": 1}):
@@ -683,11 +758,16 @@ async def scan(body: ScanIn, _: dict = Depends(get_current_user)):
 
 async def run_expiry_reminders(base: str):
     target = (today_ph() + timedelta(days=3)).isoformat()
-    docs = await db.members.find({"status": "active", "end_date": target, "email": {"$ne": None},
-                                  "reminder_sent_for": {"$ne": target}}, {"_id": 1}).to_list(1000)
+    docs = await db.members.find({"status": "active", "end_date": target,
+                                  "reminder_sent_for": {"$ne": target},
+                                  "$or": [{"email": {"$ne": None}}, {"sms_consent": True}]}, {"_id": 1}).to_list(1000)
     for d in docs:
         await db.members.update_one({"_id": d["_id"]}, {"$set": {"reminder_sent_for": target}})
-        await deliver_email(str(d["_id"]), "reminder", base)
+        m = await get_member_or_404(str(d["_id"]))
+        if m.email:
+            await deliver_email(str(d["_id"]), "reminder", base)
+        if m.sms_consent and sms.is_configured():
+            await deliver_sms(str(d["_id"]), "reminder")
     logger.info(f"Expiry reminders queued for {len(docs)} member(s) ending {target}")
 
 
@@ -721,6 +801,8 @@ cors_origins = {
 }
 cors_origins.update({
     os.environ["FRONTEND_URL"].rstrip("/"),
+    "https://localhost",
+    "http://localhost",
 })
 
 app.add_middleware(

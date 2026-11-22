@@ -1,1 +1,19 @@
 /* App-level styles live in index.css (Tailwind tokens). */
+body.barcode-scanner-active,
+body.barcode-scanner-active #root {
+  visibility: hidden;
+  background: transparent !important;
+}
+
+.barcode-scanner-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  visibility: hidden;
+  overflow: hidden;
+  background: transparent;
+}
+
+body.barcode-scanner-active .barcode-scanner-modal {
+  visibility: visible;
+}

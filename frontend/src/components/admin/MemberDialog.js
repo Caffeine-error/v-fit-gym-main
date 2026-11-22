@@ -36,6 +36,8 @@ export const MemberDialog = ({ memberId, onClose }) => {
             <Row k="Address" v={m.address} />
             <Row k="Mobile No." v={m.mobile} />
             <Row k="Email" v={m.email ? `${m.email}${m.email_status ? ` (${m.email_status})` : ""}` : "None (sample record)"} />
+            <Row k="SMS consent" v={m.sms_consent ? "Opted in" : "Not opted in"} />
+            <Row k="SMS status" v={m.sms_status || "Not sent"} />
             <Row k="Birthday" v={fmtDate(m.birthday)} />
             <div className="border-b border-border py-3">
               <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">Signature</p>

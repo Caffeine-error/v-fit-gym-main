@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">V-Fit Gym Management</string>
+    <string name="title_activity_main">V-Fit Gym Management</string>
+    <string name="package_name">com.vfitgym.management</string>
+    <string name="custom_url_scheme">com.vfitgym.management</string>
+</resources>

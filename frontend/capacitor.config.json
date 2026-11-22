@@ -1,0 +1,13 @@
+{
+  "appId": "com.vfitgym.management",
+  "appName": "V-Fit Gym Management",
+  "webDir": "build",
+  "server": {
+    "androidScheme": "http"
+  },
+  "plugins": {
+    "Keyboard": {
+      "resize": "body"
+    }
+  }
+}

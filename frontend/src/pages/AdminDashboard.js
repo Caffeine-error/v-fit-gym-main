@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import { LogOut, ExternalLink } from "lucide-react";
+import { LogOut, UserPlus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -39,9 +39,8 @@ export default function AdminDashboard() {
     <div className="min-h-screen bg-background" data-testid="admin-dashboard">
       <header className="sticky top-0 z-40 border-b border-border bg-background/85 backdrop-blur-xl">
         <div className="safe-x mx-auto flex max-w-7xl items-center justify-between gap-2 py-3 lg:px-8">
-          <Logo />
+            <Logo to="/admin" />
           <div className="flex items-center gap-2 sm:gap-3">
-            <Link to="/" className="hidden items-center gap-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground hover:text-primary sm:flex" data-testid="admin-view-site-link">View site <ExternalLink className="h-3.5 w-3.5" /></Link>
             <ThemeToggle />
             <button onClick={logout} className="inline-flex items-center gap-2 border border-border px-3 py-2 text-xs font-bold uppercase tracking-wider hover:border-primary" data-testid="admin-logout-button"><LogOut className="h-4 w-4" /> <span className="hidden xs:inline">Log out</span></button>
           </div>
@@ -54,7 +53,10 @@ export default function AdminDashboard() {
             <h1 className="font-display text-5xl uppercase xs:text-6xl">Front desk</h1>
             <p className="text-sm text-muted-foreground">Signed in as {user?.email}. Records marked “sample” are demo data.</p>
           </div>
-          <ReportsButton />
+          <div className="flex flex-wrap gap-3">
+            <Link to="/admin/register" className="inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary-foreground" data-testid="admin-register-member-link"><UserPlus className="h-4 w-4" /> Register member</Link>
+            <ReportsButton />
+          </div>
         </div>
         <Tabs defaultValue="overview" className="mt-8">
           <TabsList className="h-auto flex-wrap justify-start gap-1 rounded-none bg-secondary p-1">

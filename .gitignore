@@ -80,6 +80,7 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/
+frontend/public/vfit-gym-debug.apk
 
 # overlay black-box crash/user-report dumps — session data, never history
 /.emergent/

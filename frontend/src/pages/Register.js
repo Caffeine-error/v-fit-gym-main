@@ -1,10 +1,10 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import axios from "axios";
 import { toast } from "sonner";
 import { Loader2 } from "lucide-react";
-import { Navbar } from "@/components/site/Navbar";
-import { Footer } from "@/components/site/Footer";
+import { Logo } from "@/components/site/Logo";
+import { ThemeToggle } from "@/components/site/ThemeToggle";
 import { Field } from "@/components/register/Field";
 import { BirthdayPicker } from "@/components/register/BirthdayPicker";
 import { SignaturePad } from "@/components/register/SignaturePad";
@@ -14,6 +14,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import usePlans from "@/hooks/usePlans";
 import { API, apiError } from "@/lib/api";
 import { WAIVER } from "@/data/gym";
+import { useAuth } from "@/context/AuthContext";
 
 const MOBILE_RX = /^(\+?63|0)9\d{9}$/;
 
@@ -32,12 +33,14 @@ function validate(f) {
 }
 
 export default function Register() {
+  const { logout, user } = useAuth();
+  const navigate = useNavigate();
   const plans = usePlans();
   const data = plans.data;
   const [params] = useSearchParams();
   const [form, setForm] = useState({
     plan_id: params.get("plan") || "monthly", treadmill: false,
-    name: "", address: "", mobile: "", email: "", birthday: "", signature: "", em_person: "", em_mobile: "", em_address: "",
+    name: "", address: "", mobile: "", email: "", birthday: "", signature: "", em_person: "", em_mobile: "", em_address: "", sms_consent: false,
   });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
@@ -58,8 +61,8 @@ export default function Register() {
       const { data: member } = await axios.post(`${API}/registrations`, {
         plan_id: form.plan_id, treadmill: form.treadmill,
         name: form.name, address: form.address, mobile: form.mobile, email: form.email.trim(), birthday: form.birthday, signature: form.signature,
-        emergency: { contact_person: form.em_person, mobile: form.em_mobile, address: form.em_address }, agreed: true,
-      });
+        emergency: { contact_person: form.em_person, mobile: form.em_mobile, address: form.em_address }, agreed: true, sms_consent: form.sms_consent,
+      }, { withCredentials: true });
       setDone(member);
       window.scrollTo({ top: 0, behavior: "smooth" });
       toast.success("Registration received");
@@ -70,12 +73,30 @@ export default function Register() {
     }
   };
 
+  const signOut = async () => {
+    await logout();
+    navigate("/admin/login", { replace: true });
+  };
+
   return (
     <div className="min-h-screen" data-testid="register-page">
-      <Navbar />
+      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur-xl print:hidden">
+        <div className="safe-x mx-auto flex max-w-7xl items-center justify-between gap-3 py-3 lg:px-8">
+          <Logo to="/admin" />
+          <div className="flex items-center gap-2 sm:gap-3">
+            <span className="hidden text-xs text-muted-foreground sm:inline">{user?.email}</span>
+            <ThemeToggle />
+            <button type="button" onClick={signOut} className="border border-border px-3 py-2 text-xs font-bold uppercase tracking-wider hover:border-primary">Log out</button>
+          </div>
+        </div>
+      </header>
       <main className="safe-x mx-auto max-w-7xl py-10 sm:py-12 lg:px-8 lg:py-16">
         {done ? <SuccessPanel member={done} /> : (
           <>
+            <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+              <div><p className="eyebrow mb-2">Management · New member</p><h1 className="font-display text-5xl uppercase xs:text-6xl">Register member</h1><p className="mt-2 text-sm text-muted-foreground">Complete the member details and waiver at the front desk.</p></div>
+              <Link to="/admin" className="border border-border px-4 py-3 text-sm font-bold uppercase tracking-wider hover:border-primary">Back to dashboard</Link>
+            </div>
             <form onSubmit={submit} className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]" noValidate data-testid="registration-form">
               <div className="lg:sticky lg:top-24 lg:self-start short:static">
                 {data ? <PlanPicker data={data} form={form} set={set} /> : plans.isError ? (
@@ -101,11 +122,10 @@ export default function Register() {
                     <Field label="Mobile No.:" placeholder="0917 123 4567" inputMode="tel" autoComplete="tel" {...bind("mobile")} />
                     <Field label="Email:" type="email" placeholder="juan@gmail.com" autoComplete="email" inputMode="email" {...bind("email")} />
                   </div>
-                  <p className="-mt-3 text-xs text-muted-foreground">
-                    {data?.email_enabled !== true
-                      ? "Confirmation emails are temporarily turned off. Your QR code will appear after registration; save or print it for check-in."
-                      : "We'll email your plan details and personal check-in QR code here."}
-                  </p>
+                  <label className="-mt-3 flex cursor-pointer items-start gap-3 text-xs leading-relaxed text-muted-foreground" htmlFor="sms-consent">
+                    <input id="sms-consent" type="checkbox" checked={form.sms_consent} onChange={(e) => set({ sms_consent: e.target.checked })} className="mt-0.5 h-4 w-4 accent-primary" data-testid="sms-consent-checkbox" />
+                    <span>The member agrees to receive automated membership text updates at this number. {data?.sms_enabled ? "SMS is configured." : "SMS delivery is not configured yet; registration will still be saved."}</span>
+                  </label>
                   <Field id="birthday" label="Birthday:" error={errors.birthday}>
                     <BirthdayPicker value={form.birthday} onChange={(v) => set({ birthday: v })} invalid={!!errors.birthday} />
                   </Field>
@@ -130,7 +150,6 @@ export default function Register() {
           </>
         )}
       </main>
-      <Footer />
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
+import { Capacitor } from "@capacitor/core";
+import { BarcodeFormat, BarcodeScanner, LensFacing } from "@capacitor-mlkit/barcode-scanning";
 import { Html5Qrcode } from "html5-qrcode";
 import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, Keyboard, Volume2, VolumeX } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -70,8 +72,10 @@ const ScanResult = ({ r }) => {
 
 export const ScanPanel = ({ onChange }) => {
   const scanner = useRef(null);
+  const nativeListener = useRef(null);
   const last = useRef({ code: "", at: 0 });
   const [running, setRunning] = useState(false);
+  const [nativeScanning, setNativeScanning] = useState(false);
   const [camError, setCamError] = useState("");
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
@@ -105,10 +109,23 @@ export const ScanPanel = ({ onChange }) => {
     }
   }, [onChange]);
 
-  const stop = useCallback(async () => {
-    if (scanner.current?.isScanning) await scanner.current.stop();
+  const stopNative = useCallback(async () => {
+    try { await nativeListener.current?.remove(); } catch { /* Listener may already be removed by the plugin. */ }
+    nativeListener.current = null;
+    try { await BarcodeScanner.stopScan(); } catch { /* Scanner may already have stopped after a scan. */ }
+    document.body.classList.remove("barcode-scanner-active");
+    setNativeScanning(false);
     setRunning(false);
   }, []);
+
+  const stop = useCallback(async () => {
+    if (Capacitor.isNativePlatform()) {
+      await stopNative();
+      return;
+    }
+    if (scanner.current?.isScanning) await scanner.current.stop();
+    setRunning(false);
+  }, [stopNative]);
 
   const scanPhoto = async (event) => {
     const file = event.target.files?.[0];
@@ -141,6 +158,29 @@ export const ScanPanel = ({ onChange }) => {
   const start = async () => {
     setCamError("");
     unlockAudio();
+    if (Capacitor.isNativePlatform()) {
+      try {
+        const { supported } = await BarcodeScanner.isSupported();
+        if (!supported) throw new Error("This tablet does not support native barcode scanning.");
+        const permission = await BarcodeScanner.requestPermissions();
+        if (permission.camera !== "granted") throw new Error("Allow camera access for V-Fit Gym Management in Android settings, then try again.");
+
+        document.body.classList.add("barcode-scanner-active");
+        setNativeScanning(true);
+        nativeListener.current = await BarcodeScanner.addListener("barcodesScanned", async ({ barcodes }) => {
+          const code = barcodes.find((barcode) => barcode.format === BarcodeFormat.QrCode)?.rawValue || barcodes[0]?.rawValue;
+          if (!code) return;
+          await stopNative();
+          await lookup(code);
+        });
+        await BarcodeScanner.startScan({ formats: [BarcodeFormat.QrCode], lensFacing: LensFacing.Back });
+        setRunning(true);
+      } catch (e) {
+        await stopNative();
+        setCamError(e?.message || "The tablet camera could not start. Check app camera permission and try again.");
+      }
+      return;
+    }
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
       setCamError("Live camera preview requires a secure HTTPS address on phones and tablets. This local HTTP address blocks live camera access even when permission is allowed. Use Scan QR Photo below, or enter the member reference code.");
       return;
@@ -161,7 +201,14 @@ export const ScanPanel = ({ onChange }) => {
     }
   };
 
-  useEffect(() => () => { if (scanner.current?.isScanning) scanner.current.stop(); }, []);
+  useEffect(() => () => {
+    if (scanner.current?.isScanning) scanner.current.stop();
+    if (Capacitor.isNativePlatform()) {
+      nativeListener.current?.remove();
+      void BarcodeScanner.stopScan();
+      document.body.classList.remove("barcode-scanner-active");
+    }
+  }, []);
 
   const submitManual = (e) => {
     e.preventDefault();
@@ -187,7 +234,7 @@ export const ScanPanel = ({ onChange }) => {
               <input type="file" accept="image/*" capture="environment" onChange={scanPhoto} className="sr-only" aria-label="Take or choose a photo of a member QR code" />
             </label>
             <button type="button" onClick={running ? stop : start} className={`inline-flex h-11 items-center gap-2 px-5 text-sm font-extrabold uppercase tracking-wider ${running ? "border border-border" : "bg-primary text-primary-foreground"}`} data-testid="scan-camera-toggle">
-              {running ? <><CameraOff className="h-4 w-4" /> Stop camera</> : <><Camera className="h-4 w-4" /> Start camera</>}
+              {running ? <><CameraOff className="h-4 w-4" /> Stop camera</> : <><Camera className="h-4 w-4" /> {Capacitor.isNativePlatform() ? "Scan with camera" : "Start camera"}</>}
             </button>
           </div>
         </div>
@@ -204,6 +251,18 @@ export const ScanPanel = ({ onChange }) => {
           <button type="submit" className="h-11 border border-border px-4 text-sm font-bold uppercase tracking-wider hover:border-primary" data-testid="scan-manual-submit">Check</button>
         </form>
       </div>
+      {nativeScanning && (
+        <div className="barcode-scanner-modal" role="dialog" aria-modal="true" aria-label="Scan a member QR code" data-testid="native-qr-scanner">
+          <div className="absolute inset-x-0 top-0 flex items-center justify-between bg-black/70 px-5 py-4 text-white">
+            <span className="font-bold uppercase tracking-wider">Scan member QR</span>
+            <button type="button" onClick={stop} className="border border-white/50 px-4 py-2 text-xs font-bold uppercase tracking-wider">Cancel</button>
+          </div>
+          <div className="pointer-events-none absolute inset-0 grid place-items-center">
+            <div className="h-64 w-64 border-2 border-primary shadow-[0_0_0_9999px_rgba(0,0,0,0.32)]" />
+          </div>
+          <p className="absolute inset-x-4 bottom-10 text-center text-sm font-semibold text-white drop-shadow">Hold the member’s QR code inside the frame</p>
+        </div>
+      )}
       <div className="grid content-start gap-4">
         {error && <div className="border border-primary bg-card p-5 text-sm font-semibold" data-testid="scan-error">{error}</div>}
         {result ? <ScanResult r={result} /> : !error && (
