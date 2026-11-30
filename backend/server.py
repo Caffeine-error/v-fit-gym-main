@@ -808,6 +808,9 @@ cors_origins.update({
 app.add_middleware(
     CORSMiddleware,
     allow_origins=sorted(cors_origins),
+    # The gym PC's private Wi-Fi address can change between networks. Keep
+    # browser access available from this app's HTTP port on a 192.168/16 LAN.
+    allow_origin_regex=r"^http://192\.168\.\d{1,3}\.\d{1,3}:3000$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
