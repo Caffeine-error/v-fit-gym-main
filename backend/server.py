@@ -13,13 +13,14 @@ import secrets
 import logging
 import asyncio
 from datetime import datetime, timezone, timedelta, date
-from typing import Annotated, List, Optional
+from typing import Annotated, List, Optional, Literal
 
 import bcrypt
 import jwt
 from bson import ObjectId
 import qrcode
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, field_validator
 from starlette.middleware.cors import CORSMiddleware
@@ -85,6 +86,8 @@ class EmergencyContact(BaseModel):
 
 class Member(BaseDocument):
     ref_code: str
+    offline_id: Optional[str] = None
+    last_payment_sync_id: Optional[str] = None
     name: str
     address: str
     mobile: str
@@ -112,6 +115,7 @@ class Member(BaseDocument):
 
 
 class Payment(BaseDocument):
+    sync_event_id: Optional[str] = None
     member_id: Optional[str] = None
     name: str
     label: str
@@ -121,6 +125,7 @@ class Payment(BaseDocument):
 
 class CheckIn(BaseDocument):
     member_id: Optional[str] = None
+    sync_event_id: Optional[str] = None
     name: str
     kind: str
     amount: int = 0
@@ -161,6 +166,8 @@ class EmergencyIn(BaseModel):
 
 class RegistrationIn(BaseModel):
     plan_id: str
+    offline_ref_code: Optional[str] = Field(default=None, pattern=r"^VF-[A-Z0-9]{6}$")
+    offline_qr_token: Optional[str] = Field(default=None, pattern=r"^[A-Za-z0-9_-]{32}$")
     treadmill: bool = False
     name: str = Field(min_length=2, max_length=120)
     address: str = Field(min_length=3, max_length=300)
@@ -408,16 +415,15 @@ async def plans(_: dict = Depends(get_current_user)):
     }
 
 
-@api.post("/registrations")
-async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
+async def create_registration(body: RegistrationIn, tasks: BackgroundTasks, request: Request, offline_id: Optional[str] = None):
     if not body.agreed:
         raise HTTPException(400, "You must agree to the Waiver and Release")
     if body.plan_id not in PLAN_MAP:
         raise HTTPException(400, "Unknown plan")
     plan = PLAN_MAP[body.plan_id]
     member = Member(
-        ref_code=new_ref(), name=body.name.strip(), address=body.address.strip(), mobile=body.mobile,
-        email=str(body.email).lower(), birthday=body.birthday, signature=body.signature, qr_token=new_qr_token(),
+        ref_code=body.offline_ref_code or new_ref(), offline_id=offline_id, name=body.name.strip(), address=body.address.strip(), mobile=body.mobile,
+        email=str(body.email).lower(), birthday=body.birthday, signature=body.signature, qr_token=body.offline_qr_token or new_qr_token(),
         emergency=EmergencyContact(**body.emergency.model_dump()),
         plan_id=plan["id"], plan_name=plan["name"],
         treadmill=bool(body.treadmill and plan["treadmill_addon"]), coaching=False,
@@ -436,6 +442,89 @@ async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Reques
     if body.sms_consent and sms.is_configured():
         tasks.add_task(deliver_sms, member.id, "registration")
     return member_out(member)
+
+
+@api.post("/registrations")
+async def register(body: RegistrationIn, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
+    return await create_registration(body, tasks, request)
+
+
+class OfflineSyncEvent(BaseModel):
+    event_id: str = Field(min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    kind: Literal["registration", "checkin", "walkin", "mark_paid"]
+    data: dict
+
+
+class OfflineSyncIn(BaseModel):
+    events: List[OfflineSyncEvent] = Field(max_length=100)
+
+
+@api.post("/admin/offline-sync")
+async def offline_sync(body: OfflineSyncIn, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
+    """Idempotently apply queued tablet registrations/check-ins when network returns."""
+    results = []
+    for event in body.events:
+        try:
+            if event.kind == "registration":
+                existing = await db.members.find_one({"offline_id": event.event_id}, {"signature": 0})
+                if existing:
+                    member = member_out(Member.from_mongo(existing))
+                else:
+                    data = dict(event.data)
+                    data.pop("offline_id", None)
+                    registration = RegistrationIn.model_validate(data)
+                    member = await create_registration(registration, tasks, request, offline_id=event.event_id)
+                results.append({"event_id": event.event_id, "kind": event.kind, "status": "synced", "member": member})
+                continue
+
+            if event.kind == "mark_paid":
+                existing_payment = await db.payments.find_one({"sync_event_id": event.event_id}, {"_id": 1})
+                code = str(event.data.get("code", "")).strip()
+                token = code[5:] if code.upper().startswith("VFIT:") else code
+                doc = await db.members.find_one({"$or": [{"qr_token": token}, {"ref_code": code.upper()}]}, {"signature": 0})
+                if not doc:
+                    raise HTTPException(404, "Member is not present on the server yet; sync their registration first.")
+                member_obj = Member.from_mongo(doc)
+                if not existing_payment:
+                    member = await activate_member(member_obj, tasks, request, event.event_id)
+                else:
+                    member = member_out(member_obj)
+                results.append({"event_id": event.event_id, "kind": event.kind, "status": "synced", "member": member})
+                continue
+
+            checkin_doc = await db.checkins.find_one({"sync_event_id": event.event_id})
+            if not checkin_doc:
+                now = datetime.now(timezone.utc).isoformat()
+                if event.kind == "walkin":
+                    name = str(event.data.get("name", "")).strip()
+                    walkin_kind = str(event.data.get("kind", ""))
+                    if len(name) < 2 or walkin_kind not in WALKIN_KINDS:
+                        raise HTTPException(400, "Walk-in details are invalid.")
+                    label, amount = WALKIN_KINDS[walkin_kind]
+                    checkin = CheckIn(sync_event_id=event.event_id, name=name, kind=label, amount=amount, at=now)
+                else:
+                    code = str(event.data.get("code", "")).strip()
+                    token = code[5:] if code.upper().startswith("VFIT:") else code
+                    doc = await db.members.find_one({"$or": [{"qr_token": token}, {"ref_code": code.upper()}]}, {"signature": 0})
+                    if not doc:
+                        raise HTTPException(404, "Member is not present on the server yet; sync their registration first.")
+                    member = Member.from_mongo(doc)
+                    if effective_status(member) != "active":
+                        raise HTTPException(400, "Membership is not active. Payment must be confirmed before check-in.")
+                    checkin = CheckIn(member_id=member.id, sync_event_id=event.event_id, name=member.name, kind="member", at=now)
+                inserted = await db.checkins.insert_one(checkin.to_mongo())
+                checkin.id = str(inserted.inserted_id)
+                checkin_out = checkin.model_dump()
+            else:
+                checkin_out = CheckIn.from_mongo(checkin_doc).model_dump()
+            if event.kind == "walkin" and not await db.payments.find_one({"sync_event_id": event.event_id}, {"_id": 1}):
+                pay_info = WALKIN_KINDS[str(event.data["kind"])]
+                await db.payments.insert_one(Payment(sync_event_id=event.event_id, name=str(event.data["name"]).strip(), label=pay_info[0], amount=pay_info[1], at=checkin_out["at"]).to_mongo())
+            results.append({"event_id": event.event_id, "kind": event.kind, "status": "synced", "checkin": checkin_out})
+        except Exception as error:
+            detail = error.detail if isinstance(error, HTTPException) else "Could not sync this item. It remains saved on the tablet."
+            results.append({"event_id": event.event_id, "kind": event.kind, "status": "error", "message": detail})
+    return {"results": results}
 
 
 class LookupIn(BaseModel):
@@ -493,9 +582,19 @@ async def admin_member(member_id: str, _: dict = Depends(get_current_user)):
     return member_out(m, include_signature=True)
 
 
-@api.post("/admin/members/{member_id}/mark-paid")
-async def mark_paid(member_id: str, tasks: BackgroundTasks, request: Request, _: dict = Depends(get_current_user)):
-    m = await get_member_or_404(member_id)
+async def activate_member(m: Member, tasks: BackgroundTasks, request: Request, sync_event_id: Optional[str] = None):
+    member_id = m.id
+    if sync_event_id:
+        existing_payment = await db.payments.find_one({"sync_event_id": sync_event_id}, {"_id": 1})
+        if existing_payment:
+            return member_out(await get_member_or_404(member_id))
+        if m.last_payment_sync_id == sync_event_id:
+            now = m.paid_at or datetime.now(timezone.utc).isoformat()
+            label = f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else "")
+            await db.payments.insert_one(Payment(sync_event_id=sync_event_id, member_id=member_id, name=m.name, label=label, amount=m.total, at=now).to_mongo())
+            return member_out(await get_member_or_404(member_id))
+    if m.status == "active" and effective_status(m) == "active" and not sync_event_id:
+        raise HTTPException(400, "Membership is already active.")
     plan = PLAN_MAP[m.plan_id]
     today = today_ph()
     start = today
@@ -503,14 +602,26 @@ async def mark_paid(member_id: str, tasks: BackgroundTasks, request: Request, _:
         start = date.fromisoformat(m.end_date) + timedelta(days=1)
     end = start + timedelta(days=plan["duration_days"] - 1)
     now = datetime.now(timezone.utc).isoformat()
-    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": {
-        "status": "active", "start_date": start.isoformat(), "end_date": end.isoformat(), "paid_at": now}})
-    pay = Payment(member_id=member_id, name=m.name, label=f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""), amount=m.total, at=now)
+    updates = {"status": "active", "start_date": start.isoformat(), "end_date": end.isoformat(), "paid_at": now}
+    if sync_event_id:
+        updates["last_payment_sync_id"] = sync_event_id
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": updates})
+    pay = Payment(sync_event_id=sync_event_id, member_id=member_id, name=m.name, label=f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""), amount=m.total, at=now)
     await db.payments.insert_one(pay.to_mongo())
     tasks.add_task(deliver_email, member_id, "activation", public_base(request))
     if m.sms_consent and sms.is_configured():
         tasks.add_task(deliver_sms, member_id, "activation")
     return member_out(await get_member_or_404(member_id))
+
+
+class MarkPaidIn(BaseModel):
+    sync_event_id: Optional[str] = Field(default=None, min_length=16, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+@api.post("/admin/members/{member_id}/mark-paid")
+async def mark_paid(member_id: str, request: Request, tasks: BackgroundTasks, body: MarkPaidIn = MarkPaidIn(), _: dict = Depends(get_current_user)):
+    m = await get_member_or_404(member_id)
+    return await activate_member(m, tasks, request, body.sync_event_id)
 
 
 @api.post("/admin/members/{member_id}/checkin")
@@ -817,6 +928,26 @@ app.add_middleware(
 )
 
 
+FRONTEND_BUILD_DIR = ROOT_DIR.parent / "frontend" / "build"
+
+
+@app.get("/{frontend_path:path}", include_in_schema=False)
+async def serve_frontend(frontend_path: str):
+    """Serve the built single-page app and its APK from the same LAN port as the API."""
+    if frontend_path == "api" or frontend_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not found")
+    build_root = FRONTEND_BUILD_DIR.resolve()
+    requested = (build_root / frontend_path).resolve()
+    try:
+        requested.relative_to(build_root)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Not found")
+    target = requested if requested.is_file() else build_root / "index.html"
+    if not target.is_file():
+        raise HTTPException(status_code=503, detail="Frontend build is missing")
+    return FileResponse(target)
+
+
 # ---------- Startup ----------
 async def seed_admin():
     email = os.environ["ADMIN_EMAIL"].lower()
@@ -875,6 +1006,9 @@ async def startup():
     await db.login_attempts.create_index("identifier")
     await db.members.create_index([("mobile", 1), ("birthday", 1)])
     await db.members.create_index("qr_token")
+    await db.members.create_index("offline_id", unique=True, partialFilterExpression={"offline_id": {"$type": "string"}})
+    await db.checkins.create_index("sync_event_id", unique=True, partialFilterExpression={"sync_event_id": {"$type": "string"}})
+    await db.payments.create_index("sync_event_id", unique=True, partialFilterExpression={"sync_event_id": {"$type": "string"}})
     await seed_admin()
     if os.getenv("SEED_SAMPLE_DATA", "false").strip().lower() in {"1", "true", "yes", "on"}:
         await seed_sample_members()

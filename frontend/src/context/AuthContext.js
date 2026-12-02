@@ -3,6 +3,7 @@ import axios from "axios";
 import { API, hasNativeAccessToken, isNativeApp, setNativeAccessToken } from "@/lib/api";
 
 const AuthContext = createContext(null);
+const NATIVE_USER_KEY = "vfit-native-cached-user";
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -12,11 +13,23 @@ export function AuthProvider({ children }) {
       setUser(false);
       return;
     }
+    if (isNativeApp() && !navigator.onLine) {
+      try {
+        const cached = JSON.parse(window.localStorage.getItem(NATIVE_USER_KEY) || "null");
+        setUser(cached ? { ...cached, offline: true } : false);
+      } catch { setUser(false); }
+      return;
+    }
     try {
       const { data } = await axios.get(`${API}/auth/me`, { withCredentials: true });
+      if (isNativeApp()) window.localStorage.setItem(NATIVE_USER_KEY, JSON.stringify(data));
       setUser(data);
     } catch {
-      setUser(false);
+      let cached = null;
+      if (isNativeApp() && hasNativeAccessToken()) {
+        try { cached = JSON.parse(window.localStorage.getItem(NATIVE_USER_KEY) || "null"); } catch { /* Ignore damaged cached identity. */ }
+      }
+      setUser(cached ? { ...cached, offline: true } : false);
     }
   }, []);
 
@@ -24,7 +37,16 @@ export function AuthProvider({ children }) {
     const expired = () => setUser(false);
     window.addEventListener("vfit-native-auth-expired", expired);
     check();
-    return () => window.removeEventListener("vfit-native-auth-expired", expired);
+    const expiryTimer = window.setInterval(() => {
+      if (isNativeApp() && !hasNativeAccessToken()) {
+        setNativeAccessToken("");
+        setUser(false);
+      }
+    }, 30_000);
+    return () => {
+      window.removeEventListener("vfit-native-auth-expired", expired);
+      window.clearInterval(expiryTimer);
+    };
   }, [check]);
 
   const login = async (email, password) => {
@@ -35,12 +57,16 @@ export function AuthProvider({ children }) {
     });
     if (native) setNativeAccessToken(data.access_token);
     const { access_token, ...userData } = data;
+    if (native) window.localStorage.setItem(NATIVE_USER_KEY, JSON.stringify(userData));
     setUser(userData);
   };
 
   const logout = async () => {
-    try { await axios.post(`${API}/auth/logout`, {}, { withCredentials: true }); }
-    finally { setNativeAccessToken(""); }
+    try { await axios.post(`${API}/auth/logout`, {}, { withCredentials: true }); } catch { /* Local logout must work without a network. */ }
+    finally {
+      setNativeAccessToken("");
+      try { window.localStorage.removeItem(NATIVE_USER_KEY); } catch { /* Ignore unavailable storage. */ }
+    }
     setUser(false);
   };
 

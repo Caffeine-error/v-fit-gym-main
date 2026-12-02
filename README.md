@@ -53,11 +53,11 @@ Configure these values in the hosting dashboards, not in committed files:
 - Run FastAPI bound to `0.0.0.0` on the port supplied by the hosting provider. Use HTTPS for the site and API.
 - Configure the hosting provider's scheduler to call `POST /api/cron/expiry-reminders` daily at 09:00 Asia/Manila, with `Authorization: Bearer <WEBHOOK_CRON_SECRET>`.
 
-The local dashboard can point to the same online API by setting its `REACT_APP_BACKEND_URL` to the production API URL and allowing its exact origin in `CORS_ORIGINS`. This shares one database but still needs internet. A separate offline database needs a sync feature; the app does not currently synchronize local and online writes.
+The local dashboard can point to the same online API by setting its `REACT_APP_BACKEND_URL` to the production API URL and allowing its exact origin in `CORS_ORIGINS`. This shares one database but still needs internet.
 
 ## Android management APK (gym Wi-Fi only)
 
-The Android app packages the staff dashboard and uses native ML Kit camera scanning, so tablet QR scanning does not depend on browser HTTPS camera permissions. Member data remains in MongoDB on the gym PC; the APK connects to the FastAPI backend over the gym's private Wi-Fi. The PC must stay on and run MongoDB and FastAPI, and the tablet must use the same Wi-Fi. This setup does not need a public server or domain, but it is not an offline single-device database.
+The Android app packages the staff dashboard and uses native ML Kit camera scanning, so tablet QR scanning does not depend on browser HTTPS camera permissions. When connected, records sync with the FastAPI backend and MongoDB. The APK now also caches plans, members, check-ins, and dashboard figures on the tablet, and queues registrations, payment confirmations, walk-ins, and active-member check-ins while offline. The queue syncs when the tablet reconnects and staff use **Sync now** or the app detects the connection.
 
 1. Install Android Studio with the Android SDK and a supported JDK (Capacitor 8 requires the current Android toolchain). In Android Studio, open `frontend/android`.
 2. Reserve a stable LAN IP for the gym PC in the router, then allow inbound TCP port `8000` only on the PC's private network firewall. Do not configure router port forwarding for this local setup.
@@ -65,4 +65,4 @@ The Android app packages the staff dashboard and uses native ML Kit camera scann
 4. In the tablet APK, open **Gym computer connection** on the staff login screen and save `http://<gym-PC-LAN-IP>:8000`. This setting is stored on that tablet. Use an IP reservation so it does not change.
 5. From `frontend`, run `npm run build`, then `npx cap sync android`. In Android Studio, build an APK with **Build > Build Bundle(s) / APK(s) > Build APK(s)**. Install that APK on the tablet and grant its camera permission when prompted.
 
-The APK keeps its bearer login token in memory and asks staff to sign in again after the app process is restarted. The native ML Kit scanner uses the tablet camera; the existing browser scanner remains available when using the web dashboard. The tablet still needs Wi-Fi access to the PC for member records, check-ins, and reports. SMS messages also require internet access and configured provider credentials.
+The app needs a successful staff login while online before offline use; its native session is valid for up to 8 hours. Offline member lookup only works for records cached on that tablet. Deletes, reports, resending messages, and other unsupported server-only actions still require a connection. Email and SMS are sent only after queued registrations/payments sync, and still require configured provider credentials and internet. Offline data remains in the Android app's private storage; protect the tablet with its screen lock. To sync while the gym PC is away, point the tablet at a reachable hosted backend and database; offline capture alone does not create a shared database.

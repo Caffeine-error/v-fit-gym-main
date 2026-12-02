@@ -101,3 +101,6 @@ credentials.json
 *.key
 .credentials
 .gitconfig
+
+# Local MongoDB data and logs
+/backend/data/

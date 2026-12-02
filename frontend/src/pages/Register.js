@@ -15,6 +15,8 @@ import usePlans from "@/hooks/usePlans";
 import { API, apiError } from "@/lib/api";
 import { WAIVER } from "@/data/gym";
 import { useAuth } from "@/context/AuthContext";
+import { isNativeApp } from "@/lib/api";
+import { saveOfflineRegistration } from "@/lib/offlineStore";
 
 const MOBILE_RX = /^(\+?63|0)9\d{9}$/;
 
@@ -67,7 +69,19 @@ export default function Register() {
       window.scrollTo({ top: 0, behavior: "smooth" });
       toast.success("Registration received");
     } catch (err) {
-      toast.error(apiError(err));
+      if (isNativeApp() && !err?.response && data) {
+        try {
+          const member = await saveOfflineRegistration({
+            plan_id: form.plan_id, treadmill: form.treadmill, name: form.name, address: form.address,
+            mobile: form.mobile, email: form.email.trim(), birthday: form.birthday, signature: form.signature,
+            emergency: { contact_person: form.em_person, mobile: form.em_mobile, address: form.em_address },
+            agreed: true, sms_consent: form.sms_consent,
+          }, data);
+          setDone(member);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+          toast.success("Saved securely on this tablet; it will sync when connected.");
+        } catch (storageError) { toast.error(storageError.message || apiError(err)); }
+      } else toast.error(apiError(err));
     } finally {
       setBusy(false);
     }

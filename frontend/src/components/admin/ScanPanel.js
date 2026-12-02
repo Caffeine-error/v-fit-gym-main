@@ -7,6 +7,7 @@ import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, Keyboard, Volu
 import { Input } from "@/components/ui/input";
 import { API, apiError, fmtDate, fmtDateTime } from "@/lib/api";
 import { playScanSound, unlockAudio } from "@/lib/scanSounds";
+import { getCachedCheckins, getCachedMemberByCode, saveOfflineCheckin } from "@/lib/offlineStore";
 
 const soundKind = (r) => (r.status !== "active" ? "error" : r.expiring_soon ? "warning" : "success");
 
@@ -65,6 +66,7 @@ const ScanResult = ({ r }) => {
           {r.already_checked_in && `Already checked in at ${fmtDateTime(r.checked_in_at)}`}
           {!r.checked_in && !r.already_checked_in && "Not checked in"}
         </p>
+        {r.offline && <p className="mt-2 text-xs font-semibold text-warn">Saved on this tablet · waiting to sync</p>}
       </div>
     </div>
   );
@@ -97,14 +99,37 @@ export const ScanPanel = ({ onChange }) => {
     if (code === last.current.code && now - last.current.at < 4000) return;
     last.current = { code, at: now };
     setError("");
+    const lookupOffline = async () => {
+      const member = await getCachedMemberByCode(code);
+      if (!member) throw new Error("This member is not in the tablet’s saved member list. Reconnect and sync the list before scanning them offline.");
+      const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+      const status = member.status === "active" && member.end_date && member.end_date < today ? "expired" : member.status;
+      const daysLeft = status === "active" && member.end_date ? Math.max(0, Math.ceil((new Date(`${member.end_date}T00:00:00+08:00`) - new Date()) / 86400000) + 1) : 0;
+      const checkins = await getCachedCheckins();
+      const recent = checkins.find((checkin) => checkin.member_id === member.id && Date.now() - new Date(checkin.at).getTime() < 2 * 60 * 60 * 1000);
+      const result = { member, status, days_left: daysLeft, expiring_soon: status === "active" && daysLeft <= 7, checked_in: false, already_checked_in: false, offline: true };
+      if (status === "active" && recent) { result.already_checked_in = true; result.checked_in_at = recent.at; }
+      else if (status === "active") {
+        const checkin = await saveOfflineCheckin(member);
+        result.checked_in = true;
+        result.checked_in_at = checkin.at;
+        onChange?.();
+      }
+      setResult(result);
+      if (soundRef.current) playScanSound(soundKind(result));
+    };
     try {
+      if (!navigator.onLine && Capacitor.isNativePlatform()) { await lookupOffline(); return; }
       const { data } = await axios.post(`${API}/admin/scan`, { code }, { withCredentials: true });
       setResult(data);
       if (soundRef.current) playScanSound(soundKind(data));
       if (data.checked_in) onChange?.();
     } catch (e) {
+      if (Capacitor.isNativePlatform() && !e?.response) {
+        try { await lookupOffline(); return; } catch (offlineError) { e = offlineError; }
+      }
       setResult(null);
-      setError(apiError(e));
+      setError(e?.response ? apiError(e) : e?.message || apiError(e));
       if (soundRef.current) playScanSound("error");
     }
   }, [onChange]);

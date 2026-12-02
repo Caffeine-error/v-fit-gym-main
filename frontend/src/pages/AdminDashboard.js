@@ -11,8 +11,10 @@ import { MembersTable } from "@/components/admin/MembersTable";
 import { CheckinsPanel } from "@/components/admin/CheckinsPanel";
 import { ScanPanel } from "@/components/admin/ScanPanel";
 import { ReportsButton } from "@/components/admin/ReportsButton";
+import { OfflineStatus } from "@/components/admin/OfflineStatus";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
+import { cacheSetting, getCachedSetting } from "@/lib/offlineStore";
 
 const tabCls = "rounded-none px-3 py-2.5 xs:px-5 text-xs font-bold uppercase tracking-wider data-[state=active]:bg-primary data-[state=active]:text-primary-foreground";
 
@@ -27,9 +29,16 @@ export default function AdminDashboard() {
     try {
       const { data } = await axios.get(`${API}/admin/stats`, { withCredentials: true });
       setStats(data);
+      await cacheSetting("dashboard-stats", data);
     } catch (error) {
-      setStats(null);
-      setStatsError(apiError(error));
+      const cached = await getCachedSetting("dashboard-stats").catch(() => null);
+      if (cached && !error?.response) {
+        setStats(cached);
+        setStatsError("Offline view: these figures are from the last successful connection.");
+      } else {
+        setStats(null);
+        setStatsError(apiError(error));
+      }
     }
   }, []);
   useEffect(() => { void loadStats(); }, [loadStats, tick]);
@@ -47,11 +56,13 @@ export default function AdminDashboard() {
         </div>
       </header>
       <main className="safe-x mx-auto max-w-7xl py-8 sm:py-10 lg:px-8">
+        <OfflineStatus />
         <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="eyebrow mb-2">Management</p>
             <h1 className="font-display text-5xl uppercase xs:text-6xl">Front desk</h1>
-            <p className="text-sm text-muted-foreground">Signed in as {user?.email}. Records marked “sample” are demo data.</p>
+            <p className="text-sm text-muted-foreground">Signed in as {user?.email}{user?.offline ? " · offline session" : ""}. Records marked “sample” are demo data.</p>
+            {statsError.startsWith("Offline view:") && <p className="mt-1 text-xs text-warn">{statsError}</p>}
           </div>
           <div className="flex flex-wrap gap-3">
             <Link to="/admin/register" className="inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary-foreground" data-testid="admin-register-member-link"><UserPlus className="h-4 w-4" /> Register member</Link>

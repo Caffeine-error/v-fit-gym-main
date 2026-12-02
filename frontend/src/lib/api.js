@@ -23,7 +23,22 @@ const resolveBackendUrl = (value) => {
 };
 let backendUrl = resolveBackendUrl(storedBackendUrl || envBackendUrl);
 export let API = `${backendUrl}/api`;
-let nativeAccessToken = "";
+const NATIVE_TOKEN_KEY = "vfit-native-access-token";
+const tokenExpiry = (token) => {
+  try { return JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp * 1000; }
+  catch { return 0; }
+};
+const readNativeAuth = () => {
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(NATIVE_TOKEN_KEY) || "null");
+    if (saved?.token && saved.expiresAt > Date.now()) return saved;
+    window.localStorage.removeItem(NATIVE_TOKEN_KEY);
+  } catch { /* Storage may be unavailable in a restricted browser context. */ }
+  return { token: "", expiresAt: 0 };
+};
+const savedNativeAuth = readNativeAuth();
+let nativeAccessToken = savedNativeAuth.token;
+let nativeAccessExpiresAt = savedNativeAuth.expiresAt;
 
 export const isNativeApp = () => Capacitor.isNativePlatform();
 export const getBackendUrl = () => backendUrl;
@@ -43,8 +58,17 @@ export const saveBackendUrl = (value) => {
   window.localStorage.setItem(BACKEND_URL_STORAGE_KEY, backendUrl);
   return backendUrl;
 };
-export const setNativeAccessToken = (token) => { nativeAccessToken = token || ""; };
-export const hasNativeAccessToken = () => Boolean(nativeAccessToken);
+export const setNativeAccessToken = (token) => {
+  nativeAccessToken = token || "";
+  nativeAccessExpiresAt = token ? tokenExpiry(token) : 0;
+  try {
+    if (!nativeAccessToken) window.localStorage.removeItem(NATIVE_TOKEN_KEY);
+    else {
+      window.localStorage.setItem(NATIVE_TOKEN_KEY, JSON.stringify({ token: nativeAccessToken, expiresAt: nativeAccessExpiresAt }));
+    }
+  } catch { /* An in-memory session remains usable if persistent storage is unavailable. */ }
+};
+export const hasNativeAccessToken = () => Boolean(nativeAccessToken && nativeAccessExpiresAt > Date.now());
 
 axios.interceptors.request.use((config) => {
   if (Capacitor.isNativePlatform() && nativeAccessToken) {

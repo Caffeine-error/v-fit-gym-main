@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { StatusBadge } from "@/components/site/StatusBadge";
 import { MemberDialog } from "@/components/admin/MemberDialog";
 import { API, apiError, fmtDate, peso } from "@/lib/api";
+import { cacheMembers, getCachedMembers, saveOfflineCheckin, saveOfflinePayment } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
 
@@ -23,6 +24,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   const [status, setStatus] = useState(initialStatus);
   const [rows, setRows] = useState([]);
   const [loadError, setLoadError] = useState("");
+  const [offlineNotice, setOfflineNotice] = useState("");
   const [viewId, setViewId] = useState(null);
   const [delRow, setDelRow] = useState(null);
 
@@ -30,10 +32,22 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
     try {
       const { data } = await axios.get(`${API}/admin/members`, { ...opts, params: { q, status } });
       setRows(data);
+      await cacheMembers(data);
       setLoadError("");
+      setOfflineNotice("");
     } catch (error) {
-      setRows([]);
-      setLoadError(apiError(error));
+      try {
+        const cached = await getCachedMembers();
+        const filtered = cached.filter((member) => {
+          const term = q.trim().toLowerCase();
+          const matchesText = !term || [member.name, member.mobile, member.ref_code].some((value) => String(value || "").toLowerCase().includes(term));
+          const matchesStatus = status === "all" || member.status === status || (status === "expiring" && member.status === "active" && member.end_date && (new Date(member.end_date) - new Date()) / 86400000 <= 7);
+          return matchesText && matchesStatus;
+        }).sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+        setRows(filtered);
+        setLoadError(filtered.length ? "" : cached.length ? "" : apiError(error));
+        setOfflineNotice("Offline view: showing the last member list saved on this tablet.");
+      } catch { setRows([]); setLoadError(apiError(error)); }
     }
   }, [q, status]);
 
@@ -43,6 +57,10 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   }, [load]);
 
   const act = async (fn, msg) => {
+    if (!navigator.onLine) {
+      toast.error("This action needs a connection. Check-ins and new registrations can be saved offline.");
+      return;
+    }
     try {
       await fn();
       toast.success(msg);
@@ -50,6 +68,61 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
       onChange?.();
     } catch (e) {
       toast.error(apiError(e));
+    }
+  };
+
+  const checkIn = async (member) => {
+    if (!navigator.onLine) {
+      if (member.status !== "active") { toast.error("Only active memberships can be checked in."); return; }
+      try {
+        await saveOfflineCheckin(member);
+        toast.success(`Check-in saved offline for ${member.name}`);
+        setOfflineNotice("Check-in saved on this tablet and waiting to sync.");
+        onChange?.();
+      } catch (error) { toast.error(error.message || "Could not save check-in offline."); }
+      return;
+    }
+    try {
+      await axios.post(`${API}/admin/members/${member.id}/checkin`, {}, opts);
+      toast.success(`${member.name} checked in`);
+      void load();
+      onChange?.();
+    } catch (error) {
+      if (error?.response) { toast.error(apiError(error)); return; }
+      try {
+        await saveOfflineCheckin(member);
+        toast.success(`Check-in saved offline for ${member.name}`);
+        setOfflineNotice("Connection to the server was lost. Check-in is saved on this tablet and waiting to sync.");
+        onChange?.();
+      } catch (storageError) { toast.error(storageError.message || apiError(error)); }
+    }
+  };
+
+  const markPaid = async (member) => {
+    if (!navigator.onLine) {
+      try {
+        const updated = await saveOfflinePayment(member);
+        setRows((current) => current.map((row) => row.id === member.id ? updated : row));
+        toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
+        setOfflineNotice("Payment activation is saved on this tablet and waiting to sync.");
+        onChange?.();
+      } catch (error) { toast.error(error.message || "Could not save payment offline."); }
+      return;
+    }
+    try {
+      await axios.post(`${API}/admin/members/${member.id}/mark-paid`, {}, opts);
+      toast.success(`${member.name} is now active`);
+      void load();
+      onChange?.();
+    } catch (error) {
+      if (error?.response) { toast.error(apiError(error)); return; }
+      try {
+        const updated = await saveOfflinePayment(member);
+        setRows((current) => current.map((row) => row.id === member.id ? updated : row));
+        toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
+        setOfflineNotice("Connection to the server was lost. Payment activation is saved on this tablet and waiting to sync.");
+        onChange?.();
+      } catch (storageError) { toast.error(storageError.message || apiError(error)); }
     }
   };
 
@@ -71,6 +144,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
           </SelectContent>
         </Select>
       </div>
+      {offlineNotice && <p className="border-b border-border px-4 py-2 text-xs text-warn" role="status">{offlineNotice}</p>}
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
@@ -101,8 +175,8 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
                   <div className="flex flex-wrap justify-end gap-2">
                     <IconBtn icon={Eye} label="View waiver" onClick={() => setViewId(m.id)} testid={`view-${m.ref_code}`} />
                     {m.sms_consent && <IconBtn icon={MessageSquareText} label={`Resend SMS to ${m.mobile}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-sms`, {}, opts), `SMS update sent to ${m.mobile}`)} testid={`resend-sms-${m.ref_code}`} />}
-                    {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/mark-paid`, {}, opts), `${m.name} is now active`)} testid={`mark-paid-${m.ref_code}`} />}
-                    {m.status === "active" && <IconBtn icon={LogIn} label="Check in" onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/checkin`, {}, opts), `${m.name} checked in`)} testid={`checkin-${m.ref_code}`} />}
+                    {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => markPaid(m)} testid={`mark-paid-${m.ref_code}`} />}
+                    {m.status === "active" && <IconBtn icon={LogIn} label="Check in" onClick={() => checkIn(m)} testid={`checkin-${m.ref_code}`} />}
                     <IconBtn icon={Trash2} label="Delete" onClick={() => setDelRow(m)} testid={`delete-${m.ref_code}`} />
                   </div>
                 </TableCell>

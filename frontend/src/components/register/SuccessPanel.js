@@ -7,13 +7,18 @@ export const SuccessPanel = ({ member }) => (
   <div className="mx-auto max-w-2xl border border-primary bg-card p-5 xs:p-8 sm:p-12 print:border-black print:p-0" data-testid="registration-success">
     <CheckCircle2 className="h-12 w-12 text-primary" />
     <h1 className="mt-6 font-display text-5xl uppercase xs:text-6xl">Registration saved</h1>
-    <p className="mt-3 text-muted-foreground">{member.name}'s signed Waiver and Release is saved. Keep this QR code and reference for check-in.</p>
+    <p className="mt-3 text-muted-foreground">{member.name}'s signed Waiver and Release is {member.offline_state === "queued" ? "saved on this tablet and waiting to sync." : "saved. Keep this QR code and reference for check-in."}</p>
     <div className="mt-8 grid gap-px bg-border sm:grid-cols-3">
       <div className="bg-background p-5"><p className="text-xs uppercase tracking-widest text-muted-foreground">Reference</p><p className="font-mono text-xl font-bold text-primary" data-testid="success-ref-code">{member.ref_code}</p></div>
       <div className="bg-background p-5"><p className="text-xs uppercase tracking-widest text-muted-foreground">Plan</p><p className="font-semibold">{member.plan_name}</p></div>
       <div className="bg-background p-5"><p className="text-xs uppercase tracking-widest text-muted-foreground">To pay</p><p className="font-display text-4xl" data-testid="success-total">{peso(member.total)}</p></div>
     </div>
-    <div className="mt-8 grid items-center gap-6 border border-border bg-background p-5 sm:grid-cols-[auto_1fr]" data-testid="success-qr-block">
+    {member.offline_state === "queued" ? (
+      <div className="mt-8 border border-warn bg-background p-5 text-sm" data-testid="success-qr-block">
+        <p className="font-semibold">Saved offline · awaiting sync</p>
+        <p className="mt-1 text-muted-foreground">The member reference is available now. A server QR code and confirmation messages become available after the tablet reconnects and the queued record syncs.</p>
+      </div>
+    ) : <div className="mt-8 grid items-center gap-6 border border-border bg-background p-5 sm:grid-cols-[auto_1fr]" data-testid="success-qr-block">
       <img src={`${API}/qr/${member.qr_token}.png`} alt="Your check-in QR code" className="mx-auto h-56 w-56 bg-white p-2 sm:h-64 sm:w-64" data-testid="success-qr-image" />
       <div>
         <p className="font-display text-3xl uppercase">Your check-in QR</p>
@@ -45,7 +50,7 @@ export const SuccessPanel = ({ member }) => (
           </p>
         </div>
       </div>
-    </div>
+    </div>}
     <div className="mt-8 flex items-start gap-4 border-t border-border pt-6">
       <QrCode className="h-8 w-8 shrink-0 text-primary" />
       <p className="text-sm text-muted-foreground"><span className="font-semibold text-foreground">Payment First Policy: No Payment, No Gym.</span> Pay at the desk in cash or via Metrobank / InstaPay QR ({GYM.payee}). Your membership starts the day staff confirm payment.</p>

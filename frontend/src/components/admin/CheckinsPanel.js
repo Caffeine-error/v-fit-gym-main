@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Footprints } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { API, apiError, fmtDateTime, peso } from "@/lib/api";
+import { cacheCheckins, getCachedCheckins, saveOfflineWalkin } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
 const KINDS = [
@@ -16,21 +17,39 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
   const [kind, setKind] = useState("regular-session");
   const [feed, setFeed] = useState([]);
   const [loadError, setLoadError] = useState("");
+  const [offlineNotice, setOfflineNotice] = useState("");
 
   const load = useCallback(async () => {
     try {
       const { data } = await axios.get(`${API}/admin/checkins`, opts);
       setFeed(data);
+      await cacheCheckins(data);
       setLoadError("");
+      setOfflineNotice("");
     } catch (error) {
-      setFeed([]);
-      setLoadError(apiError(error));
+      try {
+        const cached = await getCachedCheckins();
+        setFeed(cached.slice(0, 50));
+        setLoadError(cached.length ? "" : apiError(error));
+        setOfflineNotice("Offline view: showing check-ins saved on this tablet.");
+      } catch { setFeed([]); setLoadError(apiError(error)); }
     }
   }, []);
   useEffect(() => { void load(); }, [load, refreshKey]);
 
   const submit = async (e) => {
     e.preventDefault();
+    if (!navigator.onLine) {
+      try {
+        await saveOfflineWalkin(name, kind);
+        toast.success(`Walk-in saved offline: ${name}`);
+        setName("");
+        setOfflineNotice("Walk-in and payment saved on this tablet; both will sync when connected.");
+        void load();
+        onChange?.();
+      } catch (error) { toast.error(error.message || "Could not save walk-in offline."); }
+      return;
+    }
     try {
       await axios.post(`${API}/admin/walkins`, { name, kind }, opts);
       toast.success(`Walk-in recorded: ${name}`);
@@ -38,6 +57,17 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
       void load();
       onChange?.();
     } catch (err) {
+      if (!err?.response) {
+        try {
+          await saveOfflineWalkin(name, kind);
+          toast.success(`Walk-in saved offline: ${name}`);
+          setName("");
+          setOfflineNotice("Connection to the server was lost. Walk-in and payment are saved on this tablet and waiting to sync.");
+          void load();
+          onChange?.();
+          return;
+        } catch (storageError) { toast.error(storageError.message || apiError(err)); return; }
+      }
       toast.error(apiError(err));
     }
   };
@@ -61,6 +91,7 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
       </form>
       <div className="border border-border bg-card p-4 sm:p-6" data-testid="checkin-feed">
         <p className="eyebrow mb-4">Latest check-ins</p>
+        {offlineNotice && <p className="mb-3 text-xs text-warn" role="status">{offlineNotice}</p>}
         <ul className="max-h-[420px] divide-y divide-border overflow-y-auto">
           {loadError ? (
             <li className="py-4 text-sm" role="alert">
