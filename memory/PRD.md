@@ -58,6 +58,4 @@ Logo: AI-redrawn black logo with red accents (was mint, hue-shifted to red) at f
 
 
 ## Update (2026-11-09) - Reports (daily / monthly / yearly)
-- Admin header: single "Generate reports" button -> dialog to pick Daily (calendar), Monthly (month + year) or Yearly (year) -> GET /api/admin/reports?period=daily|monthly|yearly&day=YYYY-MM-DD (auth, Philippine time)
-- Workbook (backend/reports.py, openpyxl): Summary, "By day" (monthly) / "By month" (yearly) breakdown with totals, Check-ins, Payments (+TOTAL), Walk-ins (+TOTAL), New registrations
 

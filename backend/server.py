@@ -28,7 +28,6 @@ from starlette.middleware.cors import CORSMiddleware
 from gym_data import PLANS, PLAN_MAP, COACHING_30, TREADMILL_ADDON
 import emails
 import sms
-from reports import build_report
 
 client = AsyncIOMotorClient(
     os.environ["MONGO_URL"],
@@ -132,6 +131,38 @@ class CheckIn(BaseDocument):
     at: str
 
 
+def retain_current_revenue_payments(payments: List[Payment], checkins: List[dict], member_ids: set[str]) -> List[Payment]:
+    """Keep payments backed by a current member or an extant paid walk-in row."""
+    def walkin_key(row: dict, is_checkin: bool):
+        if row.get("sync_event_id"):
+            return ("sync", row["sync_event_id"])
+        label = row.get("kind") if is_checkin else row.get("label")
+        return ("legacy", row.get("name"), label, row.get("amount", 0), row.get("at"))
+
+    walkin_counts = {}
+    for checkin in checkins:
+        if checkin.get("kind") == "member" or int(checkin.get("amount", 0) or 0) <= 0:
+            continue
+        if "sample" in str(checkin.get("name", "")).lower():
+            continue
+        key = walkin_key(checkin, True)
+        walkin_counts[key] = walkin_counts.get(key, 0) + 1
+
+    retained = []
+    for payment in payments:
+        if payment.member_id:
+            if payment.member_id in member_ids:
+                retained.append(payment)
+            continue
+        if "sample" in payment.name.lower():
+            continue
+        key = walkin_key(payment.model_dump(), False)
+        if walkin_counts.get(key, 0) > 0:
+            retained.append(payment)
+            walkin_counts[key] -= 1
+    return retained
+
+
 def effective_status(m: Member) -> str:
     if m.status == "active" and m.end_date and m.end_date < today_ph().isoformat():
         return "expired"
@@ -197,6 +228,29 @@ class RegistrationIn(BaseModel):
     def check_sig(cls, v):
         if not v.startswith("data:image/png;base64,") or len(v) > 400_000:
             raise ValueError("Please sign the waiver")
+        return v
+
+
+class MemberUpdateIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    address: str = Field(min_length=3, max_length=300)
+    mobile: str
+    email: Optional[EmailStr] = None
+    birthday: str
+    emergency: EmergencyIn
+    sms_consent: bool = False
+
+    _m = field_validator("mobile")(lambda cls, v: normalize_mobile(v))
+
+    @field_validator("birthday")
+    @classmethod
+    def check_bday(cls, v):
+        try:
+            d = date.fromisoformat(v)
+        except ValueError:
+            raise ValueError("Birthday must be a valid date")
+        if d >= today_ph() or d.year < 1900:
+            raise ValueError("Birthday must be in the past")
         return v
 
 
@@ -498,9 +552,9 @@ async def offline_sync(body: OfflineSyncIn, tasks: BackgroundTasks, request: Req
                 if event.kind == "walkin":
                     name = str(event.data.get("name", "")).strip()
                     walkin_kind = str(event.data.get("kind", ""))
-                    if len(name) < 2 or walkin_kind not in WALKIN_KINDS:
+                    if len(name) < 2 or walkin_kind not in OFFLINE_SYNC_WALKIN_KINDS:
                         raise HTTPException(400, "Walk-in details are invalid.")
-                    label, amount = WALKIN_KINDS[walkin_kind]
+                    label, amount = OFFLINE_SYNC_WALKIN_KINDS[walkin_kind]
                     checkin = CheckIn(sync_event_id=event.event_id, name=name, kind=label, amount=amount, at=now)
                 else:
                     code = str(event.data.get("code", "")).strip()
@@ -518,7 +572,7 @@ async def offline_sync(body: OfflineSyncIn, tasks: BackgroundTasks, request: Req
             else:
                 checkin_out = CheckIn.from_mongo(checkin_doc).model_dump()
             if event.kind == "walkin" and not await db.payments.find_one({"sync_event_id": event.event_id}, {"_id": 1}):
-                pay_info = WALKIN_KINDS[str(event.data["kind"])]
+                pay_info = OFFLINE_SYNC_WALKIN_KINDS[str(event.data["kind"])]
                 await db.payments.insert_one(Payment(sync_event_id=event.event_id, name=str(event.data["name"]).strip(), label=pay_info[0], amount=pay_info[1], at=checkin_out["at"]).to_mongo())
             results.append({"event_id": event.event_id, "kind": event.kind, "status": "synced", "checkin": checkin_out})
         except Exception as error:
@@ -582,6 +636,25 @@ async def admin_member(member_id: str, _: dict = Depends(get_current_user)):
     return member_out(m, include_signature=True)
 
 
+@api.patch("/admin/members/{member_id}")
+async def update_member(member_id: str, body: MemberUpdateIn, _: dict = Depends(get_current_user)):
+    member = await get_member_or_404(member_id)
+    updates = {
+        "name": body.name.strip(),
+        "address": body.address.strip(),
+        "mobile": body.mobile,
+        "email": str(body.email).lower() if body.email else None,
+        "birthday": body.birthday,
+        "emergency": body.emergency.model_dump(),
+        "sms_consent": body.sms_consent,
+    }
+    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": updates, "$unset": {"email_status": ""}})
+    # Keep names in past check-in and payment records consistent with the corrected member profile.
+    await db.checkins.update_many({"member_id": member_id}, {"$set": {"name": updates["name"]}})
+    await db.payments.update_many({"member_id": member_id}, {"$set": {"name": updates["name"]}})
+    return member_out(await get_member_or_404(member_id))
+
+
 async def activate_member(m: Member, tasks: BackgroundTasks, request: Request, sync_event_id: Optional[str] = None):
     member_id = m.id
     if sync_event_id:
@@ -605,7 +678,15 @@ async def activate_member(m: Member, tasks: BackgroundTasks, request: Request, s
     updates = {"status": "active", "start_date": start.isoformat(), "end_date": end.isoformat(), "paid_at": now}
     if sync_event_id:
         updates["last_payment_sync_id"] = sync_event_id
-    await db.members.update_one({"_id": ObjectId(member_id)}, {"$set": updates})
+    # Guard the transition with the state we read. Without this compare-and-set,
+    # two staff clicks arriving together can both activate the same membership
+    # and create two revenue rows.
+    expected_state = {"_id": ObjectId(member_id), "status": m.status, "paid_at": m.paid_at}
+    updated = await db.members.update_one(expected_state, {"$set": updates})
+    if not updated.modified_count:
+        if sync_event_id and await db.payments.find_one({"sync_event_id": sync_event_id}, {"_id": 1}):
+            return member_out(await get_member_or_404(member_id))
+        raise HTTPException(409, "This membership was updated by another request. Refresh the member list and try again.")
     pay = Payment(sync_event_id=sync_event_id, member_id=member_id, name=m.name, label=f"{m.plan_name}" + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""), amount=m.total, at=now)
     await db.payments.insert_one(pay.to_mongo())
     tasks.add_task(deliver_email, member_id, "activation", public_base(request))
@@ -682,7 +763,14 @@ async def delete_member(member_id: str, _: dict = Depends(get_current_user)):
     return {"ok": True}
 
 
-WALKIN_KINDS = {"regular-session": ("Regular Session", 99), "weight-training": ("Weight Training (Coach)", 250)}
+# The front desk supports only regular-session going forward. Keep the removed
+# type isolated to offline-sync compatibility so an already queued tablet sale
+# can still upload after it reconnects; the online walk-in API rejects it.
+WALKIN_KINDS = {"regular-session": ("Regular Session", 99)}
+OFFLINE_SYNC_WALKIN_KINDS = {
+    **WALKIN_KINDS,
+    "weight-training": ("Weight Training (Coach)", 250),
+}
 
 
 class WalkInIn(BaseModel):
@@ -703,45 +791,37 @@ async def walkin(body: WalkInIn, _: dict = Depends(get_current_user)):
     return c.model_dump()
 
 
-@api.get("/admin/reports")
-async def report(period: str = "daily", day: Optional[str] = None, _: dict = Depends(get_current_user)):
-    if period not in ("daily", "monthly", "yearly"):
-        raise HTTPException(400, "Period must be daily, monthly or yearly")
-    try:
-        d = date.fromisoformat(day) if day else today_ph()
-    except ValueError:
-        raise HTTPException(400, "Invalid date")
-    if period == "daily":
-        start_d, end_d, fname = d, d + timedelta(days=1), d.isoformat()
-    elif period == "monthly":
-        start_d = d.replace(day=1)
-        end_d = (start_d + timedelta(days=32)).replace(day=1)
-        fname = start_d.strftime("%Y-%m")
-    else:
-        start_d, end_d, fname = d.replace(month=1, day=1), d.replace(year=d.year + 1, month=1, day=1), str(d.year)
-    to_utc = lambda x: datetime.combine(x, datetime.min.time(), PH_TZ).astimezone(timezone.utc).isoformat()
-    rng = {"$gte": to_utc(start_d), "$lt": to_utc(end_d)}
-    checkins = [CheckIn.from_mongo(c).model_dump() for c in await db.checkins.find({"at": rng}).sort("at", 1).to_list(100000)]
-    ids = [ObjectId(c["member_id"]) for c in checkins if c.get("member_id") and ObjectId.is_valid(c["member_id"])]
-    refs = {str(m["_id"]): m["ref_code"] for m in await db.members.find({"_id": {"$in": ids}}, {"ref_code": 1}).to_list(100000)}
-    for c in checkins:
-        c["ref_code"] = refs.get(c.get("member_id") or "", "")
-    payments = [Payment.from_mongo(p).model_dump() for p in await db.payments.find({"at": rng}).sort("at", 1).to_list(100000)]
-    regs = []
-    for doc in await db.members.find({"created_at": rng}, {"signature": 0}).sort("created_at", 1).to_list(100000):
-        m = Member.from_mongo(doc)
-        regs.append({"created_at": m.created_at, "ref_code": m.ref_code, "name": m.name, "mobile": m.mobile, "email": m.email,
-                     "plan": m.plan_name + (" + Treadmill" if m.treadmill else "") + (" + 30 Days Coaching" if m.coaching else ""),
-                     "total": m.total, "status": effective_status(m)})
-    content = build_report(period, start_d, end_d, checkins, payments, regs)
-    return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": f'attachment; filename="V-Fit_{period.capitalize()}_Report_{fname}.xlsx"'})
-
-
 @api.get("/admin/checkins")
 async def admin_checkins(_: dict = Depends(get_current_user)):
     docs = await db.checkins.find({}).sort("at", -1).to_list(50)
     return [CheckIn.from_mongo(d).model_dump() for d in docs]
+
+
+@api.delete("/admin/checkins/{checkin_id}")
+async def delete_checkin(checkin_id: str, _: dict = Depends(get_current_user)):
+    if not ObjectId.is_valid(checkin_id):
+        raise HTTPException(404, "Check-in record not found")
+    checkin = await db.checkins.find_one({"_id": ObjectId(checkin_id)})
+    if not checkin:
+        raise HTTPException(404, "Check-in record not found")
+    result = await db.checkins.delete_one({"_id": ObjectId(checkin_id)})
+    if not result.deleted_count:
+        raise HTTPException(404, "Check-in record not found")
+    # A paid walk-in row is the dashboard's source record for that charge.
+    # Remove its linked payment too when staff delete the walk-in/check-in entry.
+    if checkin.get("kind") != "member" and int(checkin.get("amount", 0) or 0) > 0:
+        if checkin.get("sync_event_id"):
+            payment_query = {"sync_event_id": checkin["sync_event_id"]}
+        else:
+            payment_query = {
+                "member_id": None,
+                "name": checkin.get("name"),
+                "label": checkin.get("kind"),
+                "amount": checkin.get("amount"),
+                "at": checkin.get("at"),
+            }
+        await db.payments.delete_many(payment_query)
+    return {"ok": True}
 
 
 @api.get("/admin/stats")
@@ -751,9 +831,9 @@ async def admin_stats(_: dict = Depends(get_current_user)):
     members = [member_out(Member.from_mongo(d)) for d in member_docs]
     t = today_ph()
     soon = (t + timedelta(days=7)).isoformat()
-    # Revenue in this overview is collected membership revenue for members that
-    # still exist in the database. Walk-ins and payments for deleted/sample
-    # members are intentionally excluded from the membership revenue chart.
+    # Count paid member charges only while their member still exists. A walk-in
+    # payment counts only while its paid check-in row exists, so deleting a walk-
+    # in/check-in also removes it from overview revenue.
     member_ids = [str(d["_id"]) for d in member_docs]
 
     def ph_date(iso: str) -> date:
@@ -771,14 +851,31 @@ async def admin_stats(_: dict = Depends(get_current_user)):
     def utc_iso(day: date) -> str:
         return datetime.combine(day, datetime.min.time(), PH_TZ).astimezone(timezone.utc).isoformat()
 
-    payments = []
-    if member_ids:
-        payment_start = min(prev_year_start, prev_monday)
-        payment_end = max(next_year_start, monday + timedelta(days=7))
-        payment_range = {"$gte": utc_iso(payment_start), "$lt": utc_iso(payment_end)}
-        payments = [Payment.from_mongo(p) for p in await db.payments.find(
-            {"member_id": {"$in": member_ids}, "at": payment_range}
-        ).to_list(100000)]
+    payment_start = min(prev_year_start, prev_monday)
+    payment_end = max(next_year_start, monday + timedelta(days=7))
+    payment_range = {"$gte": utc_iso(payment_start), "$lt": utc_iso(payment_end)}
+    revenue_query = {"at": payment_range, "$or": [{"member_id": {"$in": member_ids}}, {"member_id": None}]}
+    payment_rows = [Payment.from_mongo(p) for p in await db.payments.find(revenue_query).to_list(100000)]
+    walkin_checkins = await db.checkins.find(
+        {"at": payment_range, "kind": {"$ne": "member"}, "amount": {"$gt": 0}},
+        {"sync_event_id": 1, "name": 1, "kind": 1, "amount": 1, "at": 1},
+    ).to_list(100000)
+    payments = retain_current_revenue_payments(payment_rows, walkin_checkins, set(member_ids))
+
+    # Older releases could create duplicate rows if two "mark paid" requests
+    # raced. A member cannot buy the same plan twice on the same local calendar
+    # day through this workflow, so collapse those legacy duplicates in overview
+    # totals. Different plans/amounts and payments on different days still count.
+    unique_payments = []
+    seen_membership_charges = set()
+    for payment in sorted(payments, key=lambda item: item.at):
+        if payment.member_id:
+            natural_key = (payment.member_id, ph_date(payment.at), payment.label, payment.amount)
+            if natural_key in seen_membership_charges:
+                continue
+            seen_membership_charges.add(natural_key)
+        unique_payments.append(payment)
+    payments = unique_payments
 
     def total_between(start: date, end: date) -> int:
         return sum(p.amount for p in payments if start <= ph_date(p.at) < end)

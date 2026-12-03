@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
-import { Search, Eye, BadgeCheck, LogIn, Trash2, MessageSquareText } from "lucide-react";
+import { Search, Eye, Pencil, BadgeCheck, LogIn, Trash2, MessageSquareText } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { StatusBadge } from "@/components/site/StatusBadge";
 import { MemberDialog } from "@/components/admin/MemberDialog";
+import { MemberEditDialog } from "@/components/admin/MemberEditDialog";
 import { API, apiError, fmtDate, peso } from "@/lib/api";
 import { cacheMembers, getCachedMembers, saveOfflineCheckin, saveOfflinePayment } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
 
-const IconBtn = ({ icon: Icon, label, onClick, testid }) => (
-  <button type="button" onClick={onClick} title={label} aria-label={label} className="grid h-8 w-8 place-items-center border border-border touch:h-11 touch:w-11 transition-colors hover:border-primary hover:text-primary" data-testid={testid}>
+const IconBtn = ({ icon: Icon, label, onClick, testid, disabled = false }) => (
+  <button type="button" onClick={onClick} title={label} aria-label={label} disabled={disabled} className="grid h-8 w-8 place-items-center border border-border touch:h-11 touch:w-11 transition-colors hover:border-primary hover:text-primary disabled:cursor-wait disabled:opacity-50" data-testid={testid}>
     <Icon className="h-4 w-4" />
   </button>
 );
@@ -26,7 +27,9 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   const [loadError, setLoadError] = useState("");
   const [offlineNotice, setOfflineNotice] = useState("");
   const [viewId, setViewId] = useState(null);
+  const [editId, setEditId] = useState(null);
   const [delRow, setDelRow] = useState(null);
+  const [processingPayments, setProcessingPayments] = useState({});
 
   const load = useCallback(async () => {
     try {
@@ -99,30 +102,40 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   };
 
   const markPaid = async (member) => {
-    if (!navigator.onLine) {
-      try {
-        const updated = await saveOfflinePayment(member);
-        setRows((current) => current.map((row) => row.id === member.id ? updated : row));
-        toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
-        setOfflineNotice("Payment activation is saved on this tablet and waiting to sync.");
-        onChange?.();
-      } catch (error) { toast.error(error.message || "Could not save payment offline."); }
-      return;
-    }
+    if (processingPayments[member.id]) return;
+    setProcessingPayments((current) => ({ ...current, [member.id]: true }));
     try {
-      await axios.post(`${API}/admin/members/${member.id}/mark-paid`, {}, opts);
-      toast.success(`${member.name} is now active`);
-      void load();
-      onChange?.();
-    } catch (error) {
-      if (error?.response) { toast.error(apiError(error)); return; }
+      if (!navigator.onLine) {
+        try {
+          const updated = await saveOfflinePayment(member);
+          setRows((current) => current.map((row) => row.id === member.id ? updated : row));
+          toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
+          setOfflineNotice("Payment activation is saved on this tablet and waiting to sync.");
+          onChange?.();
+        } catch (error) { toast.error(error.message || "Could not save payment offline."); }
+        return;
+      }
       try {
-        const updated = await saveOfflinePayment(member);
-        setRows((current) => current.map((row) => row.id === member.id ? updated : row));
-        toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
-        setOfflineNotice("Connection to the server was lost. Payment activation is saved on this tablet and waiting to sync.");
+        await axios.post(`${API}/admin/members/${member.id}/mark-paid`, {}, opts);
+        toast.success(`${member.name} is now active`);
+        void load();
         onChange?.();
-      } catch (storageError) { toast.error(storageError.message || apiError(error)); }
+      } catch (error) {
+        if (error?.response) { toast.error(apiError(error)); return; }
+        try {
+          const updated = await saveOfflinePayment(member);
+          setRows((current) => current.map((row) => row.id === member.id ? updated : row));
+          toast.success(`Payment saved offline for ${member.name}; it will sync when connected.`);
+          setOfflineNotice("Connection to the server was lost. Payment activation is saved on this tablet and waiting to sync.");
+          onChange?.();
+        } catch (storageError) { toast.error(storageError.message || apiError(error)); }
+      }
+    } finally {
+      setProcessingPayments((current) => {
+        const next = { ...current };
+        delete next[member.id];
+        return next;
+      });
     }
   };
 
@@ -174,8 +187,9 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
                 <TableCell>
                   <div className="flex flex-wrap justify-end gap-2">
                     <IconBtn icon={Eye} label="View waiver" onClick={() => setViewId(m.id)} testid={`view-${m.ref_code}`} />
+                    <IconBtn icon={Pencil} label="Edit member details" onClick={() => setEditId(m.id)} testid={`edit-${m.ref_code}`} />
                     {m.sms_consent && <IconBtn icon={MessageSquareText} label={`Resend SMS to ${m.mobile}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-sms`, {}, opts), `SMS update sent to ${m.mobile}`)} testid={`resend-sms-${m.ref_code}`} />}
-                    {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => markPaid(m)} testid={`mark-paid-${m.ref_code}`} />}
+                    {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => markPaid(m)} disabled={!!processingPayments[m.id]} testid={`mark-paid-${m.ref_code}`} />}
                     {m.status === "active" && <IconBtn icon={LogIn} label="Check in" onClick={() => checkIn(m)} testid={`checkin-${m.ref_code}`} />}
                     <IconBtn icon={Trash2} label="Delete" onClick={() => setDelRow(m)} testid={`delete-${m.ref_code}`} />
                   </div>
@@ -186,6 +200,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
         </Table>
       </div>
       <MemberDialog memberId={viewId} onClose={() => setViewId(null)} />
+      <MemberEditDialog memberId={editId} onClose={() => setEditId(null)} onSaved={() => { void load(); onChange?.(); }} />
       <AlertDialog open={!!delRow} onOpenChange={(o) => !o && setDelRow(null)}>
         <AlertDialogContent className="rounded-none" data-testid="delete-dialog">
           <AlertDialogHeader>

@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
 import { toast } from "sonner";
-import { Footprints } from "lucide-react";
+import { Footprints, Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { API, apiError, fmtDateTime, peso } from "@/lib/api";
 import { cacheCheckins, getCachedCheckins, saveOfflineWalkin } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
 const KINDS = [
   { id: "regular-session", label: "Regular Session", price: 99 },
-  { id: "weight-training", label: "Weight Training (Coach)", price: 250 },
 ];
 
 export const CheckinsPanel = ({ onChange, refreshKey }) => {
@@ -18,6 +18,7 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
   const [feed, setFeed] = useState([]);
   const [loadError, setLoadError] = useState("");
   const [offlineNotice, setOfflineNotice] = useState("");
+  const [deleteRow, setDeleteRow] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -72,6 +73,26 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
     }
   };
 
+  const removeCheckin = async (checkin) => {
+    if (!checkin || checkin.offline_state === "queued" || String(checkin.id).startsWith("local:")) {
+      toast.error("Queued offline check-ins can’t be deleted until they sync.");
+      return;
+    }
+    if (!navigator.onLine) {
+      toast.error("Connect to the gym server to delete a check-in record.");
+      return;
+    }
+    try {
+      await axios.delete(`${API}/admin/checkins/${checkin.id}`, opts);
+      toast.success("Check-in history entry deleted");
+      setDeleteRow(null);
+      await load();
+      onChange?.();
+    } catch (error) {
+      toast.error(apiError(error));
+    }
+  };
+
   return (
     <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-[0.8fr_1.2fr]">
       <form onSubmit={submit} className="border border-border bg-card p-4 sm:p-6" data-testid="walkin-form">
@@ -100,13 +121,30 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
             </li>
           ) : feed.length === 0 && <li className="py-4 text-sm text-muted-foreground">No check-ins yet.</li>}
           {feed.map((c) => (
-            <li key={c.id} className="flex items-center justify-between gap-4 py-3 text-sm">
+            <li key={c.id} className="flex items-center justify-between gap-3 py-3 text-sm" data-testid={`checkin-row-${c.id}`}>
               <span><span className="font-semibold">{c.name}</span><span className="block text-xs text-muted-foreground">{c.kind === "member" ? "Member" : c.kind}</span></span>
-              <span className="text-right text-xs text-muted-foreground">{fmtDateTime(c.at)}{c.amount ? <span className="block font-semibold text-foreground">{peso(c.amount)}</span> : null}</span>
+              <span className="flex items-center gap-3">
+                <span className="text-right text-xs text-muted-foreground">{fmtDateTime(c.at)}{c.amount ? <span className="block font-semibold text-foreground">{peso(c.amount)}</span> : null}</span>
+                <button type="button" onClick={() => setDeleteRow(c)} title="Delete check-in history entry" aria-label={`Delete check-in history for ${c.name}`} className="grid h-9 w-9 shrink-0 place-items-center border border-border transition-colors hover:border-destructive hover:text-destructive disabled:opacity-40" disabled={c.offline_state === "queued" || String(c.id).startsWith("local:")} data-testid={`delete-checkin-${c.id}`}>
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </span>
             </li>
           ))}
         </ul>
       </div>
+      <AlertDialog open={!!deleteRow} onOpenChange={(open) => !open && setDeleteRow(null)}>
+        <AlertDialogContent className="rounded-none" data-testid="delete-checkin-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this check-in?</AlertDialogTitle>
+            <AlertDialogDescription>This removes the history entry for {deleteRow?.name}. If it was a paid walk-in, its payment remains included in the dashboard revenue.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel className="rounded-none">Cancel</AlertDialogCancel>
+            <AlertDialogAction className="rounded-none" onClick={(event) => { event.preventDefault(); void removeCheckin(deleteRow); }} data-testid="delete-checkin-confirm">Delete history</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };

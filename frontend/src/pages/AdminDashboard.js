@@ -10,7 +10,6 @@ import { Overview } from "@/components/admin/Overview";
 import { MembersTable } from "@/components/admin/MembersTable";
 import { CheckinsPanel } from "@/components/admin/CheckinsPanel";
 import { ScanPanel } from "@/components/admin/ScanPanel";
-import { ReportsButton } from "@/components/admin/ReportsButton";
 import { OfflineStatus } from "@/components/admin/OfflineStatus";
 import { useAuth } from "@/context/AuthContext";
 import { API, apiError } from "@/lib/api";
@@ -66,7 +65,6 @@ export default function AdminDashboard() {
           </div>
           <div className="flex flex-wrap gap-3">
             <Link to="/admin/register" className="inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary-foreground" data-testid="admin-register-member-link"><UserPlus className="h-4 w-4" /> Register member</Link>
-            <ReportsButton />
           </div>
         </div>
         <Tabs defaultValue="overview" className="mt-8">

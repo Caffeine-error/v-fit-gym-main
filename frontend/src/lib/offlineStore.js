@@ -164,7 +164,7 @@ export async function saveOfflineCheckin(member) {
 }
 
 export async function saveOfflineWalkin(name, kind) {
-  const prices = { "regular-session": ["Regular Session", 99], "weight-training": ["Weight Training (Coach)", 250] };
+  const prices = { "regular-session": ["Regular Session", 99] };
   const selected = prices[kind];
   if (!selected) throw new Error("Unknown walk-in type.");
   const eventId = uid();

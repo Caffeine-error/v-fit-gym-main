@@ -104,3 +104,6 @@ credentials.json
 
 # Local MongoDB data and logs
 /backend/data/
+
+# Local Gradle cache created while building the Android APK
+frontend/android/.gradle-user-home/

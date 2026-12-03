@@ -41,7 +41,7 @@ export const Overview = ({ stats }) => {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="eyebrow">Revenue · {period === "week" ? "this week" : period === "month" ? "this month" : "this year"}</p>
-            <p className="mt-1 text-xs text-muted-foreground">Paid memberships compared with the previous {periodLabel}. Unpaid registrations are shown separately.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Collected membership and walk-in payments compared with the previous {periodLabel}. Unpaid registrations are excluded.</p>
           </div>
           <div className="flex border border-border p-1" role="group" aria-label="Revenue period">
             {PERIODS.map(({ id, label }) => (
@@ -57,7 +57,7 @@ export const Overview = ({ stats }) => {
             <BarChart data={selected.data}>
               <XAxis dataKey="label" stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} interval={period === "month" ? 4 : 0} />
               <YAxis stroke="hsl(var(--muted-foreground))" fontSize={12} tickLine={false} axisLine={false} tickFormatter={(v) => `₱${v}`} />
-              <Tooltip cursor={{ fill: "hsl(var(--accent))" }} contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 0 }} formatter={(v) => [peso(v), "Paid membership revenue"]} />
+              <Tooltip cursor={{ fill: "hsl(var(--accent))" }} contentStyle={{ background: "hsl(var(--popover))", border: "1px solid hsl(var(--border))", borderRadius: 0 }} formatter={(v) => [peso(v), "Collected revenue"]} />
               <Bar dataKey="amount" fill="hsl(var(--primary))" />
             </BarChart>
           </ResponsiveContainer>
