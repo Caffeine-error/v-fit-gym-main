@@ -236,7 +236,13 @@ export async function handleTabletApi(config) {
       await run("DELETE FROM members WHERE id = ?", [member.id]);
       throw error;
     }
-    return member;
+    const emailStage = status === "active" ? "activation" : "historical";
+    member.notification_statuses[emailStage] = {
+      email: member.email ? "queued" : "not requested",
+      sms: "historical record",
+    };
+    await saveMember(member);
+    return deliverMemberMessages(member, { stage: emailStage, emailOnly: true });
   }
   let match = path.match(/^\/admin\/members\/([^/]+)(?:\/(mark-paid|checkin|resend-sms|resend-email))?$/);
   if (match) {
@@ -271,7 +277,8 @@ export async function handleTabletApi(config) {
     }
     if (action === "checkin" && method === "post") return recordMemberCheckin(member);
     if ((action === "resend-sms" || action === "resend-email") && method === "post") {
-      const updated = await deliverMemberMessages(member, { stage: member.paid_at ? "activation" : "registration", smsOnly: action === "resend-sms", emailOnly: action === "resend-email" });
+      const stage = member.legacy_import && member.status !== "active" ? "historical" : member.paid_at ? "activation" : "registration";
+      const updated = await deliverMemberMessages(member, { stage, smsOnly: action === "resend-sms", emailOnly: action === "resend-email" });
       return updated;
     }
     if (!action && method === "delete") {

@@ -99,7 +99,9 @@ public class TabletMessagingPlugin extends Plugin {
         String qrPngBase64 = call.getString("qrPngBase64", "");
         boolean emailOnly = call.getBoolean("emailOnly", false);
         boolean smsOnly = call.getBoolean("smsOnly", false);
-        String stage = "activation".equals(call.getString("stage", "registration")) ? "activation" : "registration";
+        String requestedStage = call.getString("stage", "registration");
+        final String stage = "activation".equals(requestedStage) || "historical".equals(requestedStage)
+                ? requestedStage : "registration";
         executor.execute(() -> {
             JSObject result = new JSObject();
             try {
@@ -158,7 +160,10 @@ public class TabletMessagingPlugin extends Plugin {
         MimeMessage mail = new MimeMessage(session);
         mail.setFrom(new InternetAddress(sender, "V-Fit Gym Danao"));
         mail.setRecipients(Message.RecipientType.TO, InternetAddress.parse(member.getString("email"), false));
-        mail.setSubject(("activation".equals(stage) ? "V-Fit Gym membership active · " : "V-Fit Gym registration pending payment · ") + member.getString("ref_code"), "UTF-8");
+        String subjectPrefix = "activation".equals(stage)
+                ? "V-Fit Gym membership active · "
+                : "historical".equals(stage) ? "V-Fit Gym member record · " : "V-Fit Gym registration pending payment · ";
+        mail.setSubject(subjectPrefix + member.getString("ref_code"), "UTF-8");
 
         String html = buildEmailHtml(member, stage);
         MimeBodyPart htmlPart = new MimeBodyPart();
@@ -185,13 +190,18 @@ public class TabletMessagingPlugin extends Plugin {
                 ? ((JSObject) member.get("emergency")).getString("contact_person", "") + " · " + ((JSObject) member.get("emergency")).getString("mobile", "")
                 : "";
         boolean active = "activation".equals(stage);
-        String statusHeading = active ? "Membership active — payment confirmed" : "Registration received — payment pending";
-        String statusText = active
-                ? "Your payment has been confirmed and your V-Fit Gym membership is now active."
-                : "Your membership application has been recorded. Payment is still pending; please pay at the gym front desk to activate your membership.";
-        String paymentRow = active
-                ? "<b>Amount paid:</b> ₱" + member.optInt("total", 0) + "<br><b>Valid from:</b> " + escape(member.getString("start_date", "")) + "<br><b>Valid until:</b> " + escape(member.getString("end_date", ""))
-                : "<b>Amount due:</b> ₱" + member.optInt("total", 0) + "<br><b>Payment:</b> Pay at the gym to activate your membership.";
+        boolean historical = "historical".equals(stage);
+        String statusHeading = historical ? "Previous membership recorded" : active ? "Membership active — payment confirmed" : "Registration received — payment pending";
+        String statusText = historical
+                ? "Your previous V-Fit Gym membership details have been recorded. The original payment and validity dates are listed below."
+                : active
+                    ? "Your payment has been confirmed and your V-Fit Gym membership is now active."
+                    : "Your membership application has been recorded. Payment is still pending; please pay at the gym front desk to activate your membership.";
+        String paymentRow = historical
+                ? "<b>Amount recorded:</b> ₱" + member.optInt("total", 0) + "<br><b>Original registration/payment date:</b> " + escape(member.getString("registration_date", "")) + "<br><b>Valid from:</b> " + escape(member.getString("start_date", "")) + "<br><b>Valid until:</b> " + escape(member.getString("end_date", ""))
+                : active
+                    ? "<b>Amount paid:</b> ₱" + member.optInt("total", 0) + "<br><b>Valid from:</b> " + escape(member.getString("start_date", "")) + "<br><b>Valid until:</b> " + escape(member.getString("end_date", ""))
+                    : "<b>Amount due:</b> ₱" + member.optInt("total", 0) + "<br><b>Payment:</b> Pay at the gym to activate your membership.";
         return "<!doctype html><html><body style=\"font-family:Arial,sans-serif;color:#161616\"><h1>" + statusHeading + "</h1>"
                 + "<p>Hi " + escape(member.getString("name", "Member")) + ", " + statusText + "</p>"
                 + "<p><b>Reference:</b> " + escape(member.getString("ref_code", "")) + "<br>"

@@ -26,7 +26,7 @@ export const SuccessPanel = ({ member }) => (
         <p className="mt-2 text-sm text-muted-foreground">Show this at the front desk each visit, or print this page to keep a copy.</p>
         <div className="mt-3 space-y-1 text-sm text-muted-foreground" aria-live="polite">
           <p data-testid="success-email-status">
-            {member.legacy_import ? "Email: no notice sent for this imported historical member." : member.tablet_local ? <>Email: {member.email_status === "sent" ? "confirmation sent." : member.email_status === "not configured" ? "not sent; configure the gym Gmail account in Management → Notifications." : member.email_status?.includes("failed") ? "could not be sent; check internet and Gmail settings, then retry from Notifications." : "check delivery status in Management → Notifications."}</> : <>Email: {member.email_status === "registration email disabled"
+            {member.legacy_import && !member.tablet_local ? "Email: no notice sent for this imported historical member." : member.tablet_local ? <>Email: {member.email_status === "sent" ? "confirmation sent." : member.email_status === "not configured" ? "not sent; configure the gym Gmail account in Management → Notifications." : member.email_status?.includes("failed") ? "could not be sent; check internet and Gmail settings, then retry from Notifications." : "check delivery status in Management → Notifications."}</> : <>Email: {member.email_status === "registration email disabled"
               ? "confirmation delivery is disabled until SMTP is configured."
               : member.email_status === "not configured"
                 ? "SMTP credentials are missing; add the Gmail App Password in backend/.env."
