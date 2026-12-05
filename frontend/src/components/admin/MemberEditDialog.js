@@ -3,7 +3,7 @@ import axios from "axios";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { API, apiError } from "@/lib/api";
+import { API, apiError, isTabletLocalMode } from "@/lib/api";
 
 const emptyForm = {
   name: "", address: "", mobile: "", email: "", birthday: "",
@@ -57,7 +57,7 @@ export const MemberEditDialog = ({ memberId, onClose, onSaved }) => {
 
   const submit = async (event) => {
     event.preventDefault();
-    if (!navigator.onLine) { setError("Connect to the gym server before editing member details."); return; }
+    if (!navigator.onLine && !isTabletLocalMode()) { setError("Connect to the gym server before editing member details."); return; }
     setSaving(true);
     setError("");
     try {

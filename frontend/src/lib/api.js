@@ -1,5 +1,7 @@
 import axios from "axios";
 import { Capacitor } from "@capacitor/core";
+import { isTabletLocalMode } from "@/lib/tabletDatabase";
+import "@/lib/tabletApiAdapter";
 
 const BACKEND_URL_STORAGE_KEY = "vfit-local-backend-url";
 const envBackendUrl = (process.env.REACT_APP_BACKEND_URL || "").trim();
@@ -41,6 +43,7 @@ let nativeAccessToken = savedNativeAuth.token;
 let nativeAccessExpiresAt = savedNativeAuth.expiresAt;
 
 export const isNativeApp = () => Capacitor.isNativePlatform();
+export { isTabletLocalMode };
 export const getBackendUrl = () => backendUrl;
 export const saveBackendUrl = (value) => {
   const trimmed = value.trim();

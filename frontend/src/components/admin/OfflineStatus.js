@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import axios from "axios";
 import { RefreshCw, Wifi, WifiOff } from "lucide-react";
-import { API, isNativeApp } from "@/lib/api";
+import { API, isNativeApp, isTabletLocalMode } from "@/lib/api";
 import { cacheCheckins, cacheMembers, cachePlans, pendingEventCount } from "@/lib/offlineStore";
 import { syncOfflineEvents } from "@/lib/offlineSync";
+import { getTabletNotificationSettings } from "@/lib/tabletNotifications";
 
 export function OfflineStatus() {
   const [online, setOnline] = useState(() => navigator.onLine);
@@ -34,6 +35,21 @@ export function OfflineStatus() {
   }, [refreshCount]);
 
   useEffect(() => {
+    if (isTabletLocalMode()) {
+      let active = true;
+      const retryTabletNotifications = async () => {
+        try {
+          const settings = await getTabletNotificationSettings();
+          if (active && navigator.onLine && (settings.gmailConfigured || settings.textbeeConfigured)) {
+            await axios.post(`${API}/admin/notifications/retry`, {}, { withCredentials: true });
+          }
+        } catch { /* Failed confirmations stay in SQLite for a manual retry. */ }
+      };
+      const onTabletOnline = () => { void retryTabletNotifications(); };
+      window.addEventListener("online", onTabletOnline);
+      if (navigator.onLine) void retryTabletNotifications();
+      return () => { active = false; window.removeEventListener("online", onTabletOnline); };
+    }
     const onOnline = () => { setOnline(true); void sync(); };
     const onOffline = () => setOnline(false);
     const onQueueChanged = () => { void refreshCount(); };
@@ -60,6 +76,15 @@ export function OfflineStatus() {
       window.removeEventListener("vfit-offline-queue-changed", onQueueChanged);
     };
   }, [refreshCount, sync]);
+
+  if (isTabletLocalMode()) {
+    return (
+      <section className="mb-5 border border-primary/50 bg-card p-3 text-sm" data-testid="offline-status">
+        <p className="font-semibold">Tablet-only storage · SQLite</p>
+          <p className="mt-1 text-xs text-muted-foreground">Members, payments, and check-ins stay on this tablet. Email and TextBee SMS send when the tablet has internet access and their credentials are configured in Notifications.</p>
+      </section>
+    );
+  }
 
   if (!isNativeApp() && online && pending === 0 && !message) return null;
   return (

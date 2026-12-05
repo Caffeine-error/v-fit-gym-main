@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import axios from "axios";
-import { LogOut, UserPlus } from "lucide-react";
+import { History, LogOut, UserPlus } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -11,8 +11,9 @@ import { MembersTable } from "@/components/admin/MembersTable";
 import { CheckinsPanel } from "@/components/admin/CheckinsPanel";
 import { ScanPanel } from "@/components/admin/ScanPanel";
 import { OfflineStatus } from "@/components/admin/OfflineStatus";
+import { TabletNotificationSettings } from "@/components/admin/TabletNotificationSettings";
 import { useAuth } from "@/context/AuthContext";
-import { API, apiError } from "@/lib/api";
+import { API, apiError, isTabletLocalMode } from "@/lib/api";
 import { cacheSetting, getCachedSetting } from "@/lib/offlineStore";
 
 const tabCls = "rounded-none px-3 py-2.5 xs:px-5 text-xs font-bold uppercase tracking-wider data-[state=active]:bg-primary data-[state=active]:text-primary-foreground";
@@ -64,7 +65,8 @@ export default function AdminDashboard() {
             {statsError.startsWith("Offline view:") && <p className="mt-1 text-xs text-warn">{statsError}</p>}
           </div>
           <div className="flex flex-wrap gap-3">
-            <Link to="/admin/register" className="inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary-foreground" data-testid="admin-register-member-link"><UserPlus className="h-4 w-4" /> Register member</Link>
+            <Link to="/admin/register" className="inline-flex items-center justify-center gap-2 bg-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary-foreground" data-testid="admin-register-member-link"><UserPlus className="h-4 w-4" /> Register New Member</Link>
+            {isTabletLocalMode() && <Link to="/admin/register?type=old" className="inline-flex items-center justify-center gap-2 border border-primary px-5 py-3 text-sm font-extrabold uppercase tracking-wider text-primary hover:bg-accent" data-testid="admin-register-old-member-link"><History className="h-4 w-4" /> Register Old Member</Link>}
           </div>
         </div>
         <Tabs defaultValue="overview" className="mt-8">
@@ -73,6 +75,7 @@ export default function AdminDashboard() {
             <TabsTrigger value="members" className={tabCls} data-testid="tab-members">Members{stats?.pending ? ` (${stats.pending} pending)` : ""}</TabsTrigger>
             <TabsTrigger value="scan" className={tabCls} data-testid="tab-scan">Scan QR</TabsTrigger>
             <TabsTrigger value="checkins" className={tabCls} data-testid="tab-checkins">Walk-ins & check-ins</TabsTrigger>
+            {isTabletLocalMode() && <TabsTrigger value="notifications" className={tabCls} data-testid="tab-notifications">Notifications</TabsTrigger>}
           </TabsList>
           <TabsContent value="scan" className="mt-6"><ScanPanel onChange={refresh} /></TabsContent>
           <TabsContent value="overview" className="mt-6">
@@ -88,6 +91,7 @@ export default function AdminDashboard() {
           </TabsContent>
           <TabsContent value="members" className="mt-6"><MembersTable onChange={refresh} /></TabsContent>
           <TabsContent value="checkins" className="mt-6"><CheckinsPanel onChange={refresh} refreshKey={tick} /></TabsContent>
+          {isTabletLocalMode() && <TabsContent value="notifications" className="mt-6"><TabletNotificationSettings /></TabsContent>}
         </Tabs>
       </main>
     </div>

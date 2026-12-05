@@ -9,10 +9,20 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { StatusBadge } from "@/components/site/StatusBadge";
 import { MemberDialog } from "@/components/admin/MemberDialog";
 import { MemberEditDialog } from "@/components/admin/MemberEditDialog";
-import { API, apiError, fmtDate, peso } from "@/lib/api";
+import { API, apiError, fmtDate, isTabletLocalMode, peso } from "@/lib/api";
 import { cacheMembers, getCachedMembers, saveOfflineCheckin, saveOfflinePayment } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
+const dayNumber = (date) => Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / 86400000;
+const isExpiringSoon = (endDate) => {
+  if (!endDate) return false;
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const [year, month, day] = String(endDate).slice(0, 10).split("-").map(Number);
+  const [todayYear, todayMonth, todayDay] = today.split("-").map(Number);
+  if (![year, month, day, todayYear, todayMonth, todayDay].every(Number.isFinite)) return false;
+  const daysLeft = dayNumber(new Date(Date.UTC(year, month - 1, day))) - dayNumber(new Date(Date.UTC(todayYear, todayMonth - 1, todayDay))) + 1;
+  return daysLeft >= 1 && daysLeft <= 7;
+};
 
 const IconBtn = ({ icon: Icon, label, onClick, testid, disabled = false }) => (
   <button type="button" onClick={onClick} title={label} aria-label={label} disabled={disabled} className="grid h-8 w-8 place-items-center border border-border touch:h-11 touch:w-11 transition-colors hover:border-primary hover:text-primary disabled:cursor-wait disabled:opacity-50" data-testid={testid}>
@@ -39,6 +49,12 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
       setLoadError("");
       setOfflineNotice("");
     } catch (error) {
+      if (isTabletLocalMode()) {
+        setRows([]);
+        setLoadError(apiError(error));
+        setOfflineNotice("");
+        return;
+      }
       try {
         const cached = await getCachedMembers();
         const filtered = cached.filter((member) => {
@@ -60,7 +76,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   }, [load]);
 
   const act = async (fn, msg) => {
-    if (!navigator.onLine) {
+    if (!navigator.onLine && !isTabletLocalMode()) {
       toast.error("This action needs a connection. Check-ins and new registrations can be saved offline.");
       return;
     }
@@ -75,7 +91,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
   };
 
   const checkIn = async (member) => {
-    if (!navigator.onLine) {
+    if (!navigator.onLine && !isTabletLocalMode()) {
       if (member.status !== "active") { toast.error("Only active memberships can be checked in."); return; }
       try {
         await saveOfflineCheckin(member);
@@ -105,7 +121,7 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
     if (processingPayments[member.id]) return;
     setProcessingPayments((current) => ({ ...current, [member.id]: true }));
     try {
-      if (!navigator.onLine) {
+      if (!navigator.onLine && !isTabletLocalMode()) {
         try {
           const updated = await saveOfflinePayment(member);
           setRows((current) => current.map((row) => row.id === member.id ? updated : row));
@@ -182,13 +198,13 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
                 </TableCell>
                 <TableCell className="hidden text-sm md:table-cell">{m.plan_name}{m.treadmill ? " + Treadmill" : ""}{m.coaching ? " + Coaching" : ""}</TableCell>
                 <TableCell className="hidden font-semibold sm:table-cell">{peso(m.total)}</TableCell>
-                <TableCell><StatusBadge status={m.status} /></TableCell>
+                <TableCell><StatusBadge status={m.status} expiringSoon={m.status === "active" && isExpiringSoon(m.end_date)} /></TableCell>
                 <TableCell className="hidden text-sm lg:table-cell">{fmtDate(m.end_date)}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap justify-end gap-2">
                     <IconBtn icon={Eye} label="View waiver" onClick={() => setViewId(m.id)} testid={`view-${m.ref_code}`} />
                     <IconBtn icon={Pencil} label="Edit member details" onClick={() => setEditId(m.id)} testid={`edit-${m.ref_code}`} />
-                    {m.sms_consent && <IconBtn icon={MessageSquareText} label={`Resend SMS to ${m.mobile}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-sms`, {}, opts), `SMS update sent to ${m.mobile}`)} testid={`resend-sms-${m.ref_code}`} />}
+                    {m.sms_consent && !isTabletLocalMode() && <IconBtn icon={MessageSquareText} label={`Resend SMS to ${m.mobile}`} onClick={() => act(() => axios.post(`${API}/admin/members/${m.id}/resend-sms`, {}, opts), `SMS update sent to ${m.mobile}`)} testid={`resend-sms-${m.ref_code}`} />}
                     {m.status !== "active" && <IconBtn icon={BadgeCheck} label={m.status === "pending" ? "Mark paid" : "Renew (mark paid)"} onClick={() => markPaid(m)} disabled={!!processingPayments[m.id]} testid={`mark-paid-${m.ref_code}`} />}
                     {m.status === "active" && <IconBtn icon={LogIn} label="Check in" onClick={() => checkIn(m)} testid={`checkin-${m.ref_code}`} />}
                     <IconBtn icon={Trash2} label="Delete" onClick={() => setDelRow(m)} testid={`delete-${m.ref_code}`} />

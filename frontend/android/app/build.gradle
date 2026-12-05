@@ -1,6 +1,11 @@
 apply plugin: 'com.android.application'
 
 android {
+    packaging {
+        resources {
+            excludes += ['META-INF/NOTICE.md', 'META-INF/LICENSE.md']
+        }
+    }
     namespace = "com.vfitgym.management"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
@@ -40,6 +45,9 @@ dependencies {
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
+    implementation 'androidx.work:work-runtime:2.10.1'
+    implementation 'com.sun.mail:android-mail:1.6.7'
+    implementation 'com.sun.mail:android-activation:1.6.7'
 }
 
 apply from: 'capacitor.build.gradle'

@@ -11,6 +11,7 @@ import { SignaturePad } from "@/components/register/SignaturePad";
 import { PlanPicker } from "@/components/register/PlanPicker";
 import { SuccessPanel } from "@/components/register/SuccessPanel";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Input } from "@/components/ui/input";
 import usePlans from "@/hooks/usePlans";
 import { API, apiError } from "@/lib/api";
 import { WAIVER } from "@/data/gym";
@@ -19,10 +20,13 @@ import { isNativeApp } from "@/lib/api";
 import { saveOfflineRegistration } from "@/lib/offlineStore";
 
 const MOBILE_RX = /^(\+?63|0)9\d{9}$/;
+const todayPH = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
-function validate(f) {
+function validate(f, oldMemberMode = false) {
   const e = {};
   if (f.name.trim().length < 2) e.name = "Please enter your full name";
+  if (oldMemberMode && !f.registration_date) e.registration_date = "Choose the previous registration and payment date";
+  else if (oldMemberMode && f.registration_date > todayPH()) e.registration_date = "The historical registration date cannot be in the future";
   if (f.address.trim().length < 3) e.address = "Please enter your address";
   if (!MOBILE_RX.test(f.mobile.replace(/[\s-]/g, ""))) e.mobile = "Enter a valid PH mobile number, e.g. 0917 123 4567";
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(f.email.trim())) e.email = "Enter a valid email, e.g. juan@gmail.com";
@@ -40,8 +44,9 @@ export default function Register() {
   const plans = usePlans();
   const data = plans.data;
   const [params] = useSearchParams();
+  const oldMemberMode = params.get("type") === "old";
   const [form, setForm] = useState({
-    plan_id: params.get("plan") || "monthly", treadmill: false,
+    plan_id: params.get("plan") || "monthly", treadmill: false, registration_date: todayPH(),
     name: "", address: "", mobile: "", email: "", birthday: "", signature: "", em_person: "", em_mobile: "", em_address: "", sms_consent: false,
   });
   const [errors, setErrors] = useState({});
@@ -52,7 +57,7 @@ export default function Register() {
 
   const submit = async (ev) => {
     ev.preventDefault();
-    const e = validate(form);
+    const e = validate(form, oldMemberMode);
     setErrors(e);
     if (Object.keys(e).length) {
       toast.error("Please complete the highlighted fields");
@@ -60,16 +65,19 @@ export default function Register() {
     }
     setBusy(true);
     try {
-      const { data: member } = await axios.post(`${API}/registrations`, {
+      const registration = {
         plan_id: form.plan_id, treadmill: form.treadmill,
         name: form.name, address: form.address, mobile: form.mobile, email: form.email.trim(), birthday: form.birthday, signature: form.signature,
         emergency: { contact_person: form.em_person, mobile: form.em_mobile, address: form.em_address }, agreed: true, sms_consent: form.sms_consent,
-      }, { withCredentials: true });
+      };
+      if (oldMemberMode) registration.registration_date = form.registration_date;
+      const endpoint = oldMemberMode ? `${API}/admin/members/import-old` : `${API}/registrations`;
+      const { data: member } = await axios.post(endpoint, registration, { withCredentials: true });
       setDone(member);
       window.scrollTo({ top: 0, behavior: "smooth" });
-      toast.success("Registration received");
+      toast.success(oldMemberMode ? "Historical member recorded as paid" : "Registration received");
     } catch (err) {
-      if (isNativeApp() && !err?.response && data) {
+      if (isNativeApp() && !oldMemberMode && !err?.response && data) {
         try {
           const member = await saveOfflineRegistration({
             plan_id: form.plan_id, treadmill: form.treadmill, name: form.name, address: form.address,
@@ -108,12 +116,12 @@ export default function Register() {
         {done ? <SuccessPanel member={done} /> : (
           <>
             <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-              <div><p className="eyebrow mb-2">Management · New member</p><h1 className="font-display text-5xl uppercase xs:text-6xl">Register member</h1><p className="mt-2 text-sm text-muted-foreground">Complete the member details and waiver at the front desk.</p></div>
+              <div><p className="eyebrow mb-2">Management · {oldMemberMode ? "Existing member" : "New member"}</p><h1 className="font-display text-5xl uppercase xs:text-6xl">{oldMemberMode ? "Register Old Member" : "Register New Member"}</h1><p className="mt-2 text-sm text-muted-foreground">{oldMemberMode ? "Enter the previous registration and payment date. The amount will be added to revenue for that date." : "Complete the member details and waiver at the front desk."}</p></div>
               <Link to="/admin" className="border border-border px-4 py-3 text-sm font-bold uppercase tracking-wider hover:border-primary">Back to dashboard</Link>
             </div>
             <form onSubmit={submit} className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)]" noValidate data-testid="registration-form">
               <div className="lg:sticky lg:top-24 lg:self-start short:static">
-                {data ? <PlanPicker data={data} form={form} set={set} /> : plans.isError ? (
+                {data ? <PlanPicker data={data} form={form} set={set} legacy={oldMemberMode} /> : plans.isError ? (
                   <div className="border border-border bg-card p-5 text-sm" role="alert" data-testid="registration-plans-error">
                     <p className="font-semibold">Plan options could not be loaded.</p>
                     <p className="mt-1 text-muted-foreground">The registration form will be available when the server reconnects.</p>
@@ -130,6 +138,9 @@ export default function Register() {
                   {WAIVER.paragraphs.map((p) => <p key={p.slice(0, 20)}>{p}</p>)}
                 </div>
                 <div className="mt-8 grid gap-5">
+                  {oldMemberMode && <Field id="registration_date" label="Previous registration and payment date:" error={errors.registration_date}>
+                    <Input id="registration_date" type="date" value={form.registration_date} max={todayPH()} onChange={(event) => set({ registration_date: event.target.value })} className={`h-11 rounded-none bg-background ${errors.registration_date ? "border-warn" : ""}`} data-testid="old-registration-date" />
+                  </Field>}
                   <Field label="Name:" placeholder="Juan Dela Cruz" autoComplete="name" {...bind("name")} />
                   <Field label="Address:" placeholder="Barangay, Danao City, Cebu" autoComplete="street-address" {...bind("address")} />
                   <div className="grid gap-5 sm:grid-cols-2">

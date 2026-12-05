@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Footprints, Trash2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { API, apiError, fmtDateTime, peso } from "@/lib/api";
+import { API, apiError, fmtDateTime, isTabletLocalMode, peso } from "@/lib/api";
 import { cacheCheckins, getCachedCheckins, saveOfflineWalkin } from "@/lib/offlineStore";
 
 const opts = { withCredentials: true };
@@ -28,6 +28,12 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
       setLoadError("");
       setOfflineNotice("");
     } catch (error) {
+      if (isTabletLocalMode()) {
+        setFeed([]);
+        setLoadError(apiError(error));
+        setOfflineNotice("");
+        return;
+      }
       try {
         const cached = await getCachedCheckins();
         setFeed(cached.slice(0, 50));
@@ -40,7 +46,7 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
 
   const submit = async (e) => {
     e.preventDefault();
-    if (!navigator.onLine) {
+    if (!navigator.onLine && !isTabletLocalMode()) {
       try {
         await saveOfflineWalkin(name, kind);
         toast.success(`Walk-in saved offline: ${name}`);
@@ -78,7 +84,7 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
       toast.error("Queued offline check-ins can’t be deleted until they sync.");
       return;
     }
-    if (!navigator.onLine) {
+    if (!navigator.onLine && !isTabletLocalMode()) {
       toast.error("Connect to the gym server to delete a check-in record.");
       return;
     }
@@ -137,7 +143,7 @@ export const CheckinsPanel = ({ onChange, refreshKey }) => {
         <AlertDialogContent className="rounded-none" data-testid="delete-checkin-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete this check-in?</AlertDialogTitle>
-            <AlertDialogDescription>This removes the history entry for {deleteRow?.name}. If it was a paid walk-in, its payment remains included in the dashboard revenue.</AlertDialogDescription>
+            <AlertDialogDescription>This removes the history entry for {deleteRow?.name}. If it was a paid walk-in, its linked payment is removed from dashboard revenue too.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel className="rounded-none">Cancel</AlertDialogCancel>

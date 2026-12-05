@@ -5,7 +5,7 @@ import { BarcodeFormat, BarcodeScanner, LensFacing } from "@capacitor-mlkit/barc
 import { Html5Qrcode } from "html5-qrcode";
 import { Camera, CameraOff, CheckCircle2, AlertTriangle, XCircle, Keyboard, Volume2, VolumeX } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { API, apiError, fmtDate, fmtDateTime } from "@/lib/api";
+import { API, apiError, fmtDate, fmtDateTime, isTabletLocalMode } from "@/lib/api";
 import { playScanSound, unlockAudio } from "@/lib/scanSounds";
 import { getCachedCheckins, getCachedMemberByCode, saveOfflineCheckin } from "@/lib/offlineStore";
 
@@ -119,7 +119,7 @@ export const ScanPanel = ({ onChange }) => {
       if (soundRef.current) playScanSound(soundKind(result));
     };
     try {
-      if (!navigator.onLine && Capacitor.isNativePlatform()) { await lookupOffline(); return; }
+      if (!navigator.onLine && Capacitor.isNativePlatform() && !isTabletLocalMode()) { await lookupOffline(); return; }
       const { data } = await axios.post(`${API}/admin/scan`, { code }, { withCredentials: true });
       setResult(data);
       if (soundRef.current) playScanSound(soundKind(data));

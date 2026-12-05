@@ -2,7 +2,7 @@ import { Flame } from "lucide-react";
 import { peso } from "@/lib/api";
 import { Checkbox } from "@/components/ui/checkbox";
 
-export const PlanPicker = ({ data, form, set }) => {
+export const PlanPicker = ({ data, form, set, legacy = false }) => {
   const plan = data.plans.find((p) => p.id === form.plan_id);
   const total = (plan?.price || 0) + (form.treadmill && plan?.treadmill_addon ? data.treadmill_addon : 0);
   return (
@@ -41,10 +41,10 @@ export const PlanPicker = ({ data, form, set }) => {
       )}
       {plan?.id === "student-senior" && <p className="mt-3 text-xs font-semibold text-warn" data-testid="student-id-note">Bring your valid Student/Senior ID. No Valid ID, No Discount.</p>}
       <div className="mt-6 flex flex-wrap items-end justify-between gap-2 border-t border-border pt-5">
-        <span className="text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">Amount to pay at the desk</span>
+        <span className="text-xs font-bold uppercase tracking-[0.2em] text-muted-foreground">{legacy ? "Historical amount recorded" : "Amount to pay at the desk"}</span>
         <span className="font-display text-4xl text-primary xs:text-5xl" data-testid="registration-total">{peso(total)}</span>
       </div>
-      <p className="mt-1 text-right text-xs text-muted-foreground">Free Membership!!! No joining fee added.</p>
+      <p className="mt-1 text-right text-xs text-muted-foreground">{legacy ? "This amount will be added to revenue on the historical registration date." : "Free Membership!!! No joining fee added."}</p>
     </div>
   );
 };

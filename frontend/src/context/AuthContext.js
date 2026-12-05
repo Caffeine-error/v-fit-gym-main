@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import axios from "axios";
-import { API, hasNativeAccessToken, isNativeApp, setNativeAccessToken } from "@/lib/api";
+import { API, hasNativeAccessToken, isNativeApp, isTabletLocalMode, setNativeAccessToken } from "@/lib/api";
+import { getTabletSession, tabletLogin, tabletLogout } from "@/lib/tabletDatabase";
 
 const AuthContext = createContext(null);
 const NATIVE_USER_KEY = "vfit-native-cached-user";
@@ -9,6 +10,11 @@ export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
 
   const check = useCallback(async () => {
+    if (isTabletLocalMode()) {
+      try { setUser(await getTabletSession()); }
+      catch { setUser(false); }
+      return;
+    }
     if (isNativeApp() && !hasNativeAccessToken()) {
       setUser(false);
       return;
@@ -38,7 +44,7 @@ export function AuthProvider({ children }) {
     window.addEventListener("vfit-native-auth-expired", expired);
     check();
     const expiryTimer = window.setInterval(() => {
-      if (isNativeApp() && !hasNativeAccessToken()) {
+      if (isNativeApp() && !isTabletLocalMode() && !hasNativeAccessToken()) {
         setNativeAccessToken("");
         setUser(false);
       }
@@ -50,6 +56,11 @@ export function AuthProvider({ children }) {
   }, [check]);
 
   const login = async (email, password) => {
+    if (isTabletLocalMode()) {
+      const userData = await tabletLogin(email, password);
+      setUser(userData);
+      return;
+    }
     const native = isNativeApp();
     const { data } = await axios.post(`${API}/auth/login`, { email, password }, {
       withCredentials: true,
@@ -62,6 +73,11 @@ export function AuthProvider({ children }) {
   };
 
   const logout = async () => {
+    if (isTabletLocalMode()) {
+      await tabletLogout();
+      setUser(false);
+      return;
+    }
     try { await axios.post(`${API}/auth/logout`, {}, { withCredentials: true }); } catch { /* Local logout must work without a network. */ }
     finally {
       setNativeAccessToken("");
