@@ -147,20 +147,30 @@ export async function saveOfflineRegistration(payload, planData) {
 }
 
 export async function saveOfflineCheckin(member) {
-  const eventId = uid();
-  const at = new Date().toISOString();
-  const event = { event_id: eventId, kind: "checkin", created_at: at, data: { code: member.qr_token || member.ref_code } };
-  const checkin = { id: `local:${eventId}`, offline_event_id: eventId, member_id: member.id, name: member.name, kind: "member", amount: 0, at, offline_state: "queued" };
   const db = await database();
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  let savedCheckin = null;
   await new Promise((resolve, reject) => {
     const tx = db.transaction([STORES.checkins, STORES.outbox], "readwrite");
-    tx.objectStore(STORES.checkins).put(checkin);
-    tx.objectStore(STORES.outbox).put(event);
-    tx.oncomplete = resolve;
+    const checkins = tx.objectStore(STORES.checkins);
+    const request = checkins.getAll();
+    request.onsuccess = () => {
+      const existing = request.result.find((row) => row.member_id === member.id && new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(row.at)) === today);
+      if (existing) { savedCheckin = { ...existing, already_checked_in: true }; return; }
+      const eventId = uid();
+      const at = new Date().toISOString();
+      const event = { event_id: eventId, kind: "checkin", created_at: at, data: { code: member.qr_token || member.ref_code } };
+      savedCheckin = { id: `local:${eventId}`, offline_event_id: eventId, member_id: member.id, name: member.name, kind: "member", amount: 0, at, offline_state: "queued" };
+      checkins.put(savedCheckin);
+      tx.objectStore(STORES.outbox).put(event);
+    };
+    request.onerror = () => reject(request.error || new Error("Could not check today’s offline check-in history."));
+    tx.oncomplete = () => resolve(savedCheckin);
     tx.onerror = () => reject(tx.error || new Error("Could not save the offline check-in."));
+    tx.onabort = () => reject(tx.error || new Error("Offline check-in was cancelled."));
   });
-  notifyQueueChanged();
-  return checkin;
+  if (savedCheckin && !savedCheckin.already_checked_in) notifyQueueChanged();
+  return savedCheckin;
 }
 
 export async function saveOfflineWalkin(name, kind) {

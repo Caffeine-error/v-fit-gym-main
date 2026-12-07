@@ -7,6 +7,7 @@ const SESSION_KEY = "vfit-tablet-session";
 const SESSION_MS = 8 * 60 * 60 * 1000;
 const sqlite = new SQLiteConnection(CapacitorSQLite);
 let databasePromise;
+const memberCheckinQueues = new Map();
 
 export const isTabletLocalMode = () => Capacitor.getPlatform() === "android";
 
@@ -352,10 +353,11 @@ export async function handleTabletApi(config) {
     const daysLeft = member.status === "active" && member.end_date ? Math.max(0, Math.ceil((dayFromIso(member.end_date) - dayFromIso(phDay())) / 86400000) + 1) : 0;
     const result = { member, status: member.status, days_left: daysLeft, expiring_soon: member.status === "active" && daysLeft <= 7, checked_in: false, already_checked_in: false };
     if (member.status === "active") {
-      const cutoff = Date.now() - 2 * 60 * 60 * 1000;
-      const recent = (await getCheckins()).find((row) => row.member_id === member.id && new Date(row.at).getTime() >= cutoff);
-      if (recent) { result.already_checked_in = true; result.checked_in_at = recent.at; }
-      else { const checkin = await recordMemberCheckin(member); result.checked_in = true; result.checked_in_at = checkin.at; result.sms_status = checkin.sms_status; }
+      const checkin = await recordMemberCheckin(member);
+      result.already_checked_in = Boolean(checkin.already_checked_in);
+      result.checked_in = !result.already_checked_in;
+      result.checked_in_at = checkin.at;
+      result.sms_status = checkin.sms_status;
     }
     return result;
   }
@@ -372,8 +374,20 @@ export async function handleTabletApi(config) {
   throw error;
 }
 
-async function recordMemberCheckin(member) {
+function recordMemberCheckin(member) {
+  const previous = memberCheckinQueues.get(member.id) || Promise.resolve();
+  const next = previous.catch(() => {}).then(() => recordMemberCheckinOnce(member));
+  memberCheckinQueues.set(member.id, next);
+  return next.finally(() => {
+    if (memberCheckinQueues.get(member.id) === next) memberCheckinQueues.delete(member.id);
+  });
+}
+
+async function recordMemberCheckinOnce(member) {
   if (statusOf(member) !== "active") { const error = new Error("Membership is not active. Payment first — no payment, no gym."); error.status = 400; throw error; }
+  const today = phDay();
+  const existing = (await getCheckins()).find((row) => row.member_id === member.id && phDay(new Date(row.at)) === today);
+  if (existing) return { ...existing, already_checked_in: true };
   const checkin = await recordCheckin({ member_id: member.id, name: member.name, kind: "member", amount: 0 });
   if (!member.sms_consent) {
     checkin.sms_status = "not requested";

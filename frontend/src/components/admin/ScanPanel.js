@@ -109,14 +109,15 @@ export const ScanPanel = ({ onChange }) => {
       const status = member.status === "active" && member.end_date && member.end_date < today ? "expired" : member.status;
       const daysLeft = status === "active" && member.end_date ? Math.max(0, Math.ceil((new Date(`${member.end_date}T00:00:00+08:00`) - new Date()) / 86400000) + 1) : 0;
       const checkins = await getCachedCheckins();
-      const recent = checkins.find((checkin) => checkin.member_id === member.id && Date.now() - new Date(checkin.at).getTime() < 2 * 60 * 60 * 1000);
+      const recent = checkins.find((checkin) => checkin.member_id === member.id && new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Manila", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(checkin.at)) === today);
       const result = { member, status, days_left: daysLeft, expiring_soon: status === "active" && daysLeft <= 7, checked_in: false, already_checked_in: false, offline: true };
       if (status === "active" && recent) { result.already_checked_in = true; result.checked_in_at = recent.at; }
       else if (status === "active") {
         const checkin = await saveOfflineCheckin(member);
-        result.checked_in = true;
+        result.already_checked_in = Boolean(checkin.already_checked_in);
+        result.checked_in = !result.already_checked_in;
         result.checked_in_at = checkin.at;
-        onChange?.();
+        if (result.checked_in) onChange?.();
       }
       setResult(result);
       if (soundRef.current) playScanSound(soundKind(result));

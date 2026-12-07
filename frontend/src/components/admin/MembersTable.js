@@ -94,16 +94,20 @@ export const MembersTable = ({ onChange, initialStatus = "all" }) => {
     if (!navigator.onLine && !isTabletLocalMode()) {
       if (member.status !== "active") { toast.error("Only active memberships can be checked in."); return; }
       try {
-        await saveOfflineCheckin(member);
-        toast.success(`Check-in saved offline for ${member.name}`);
-        setOfflineNotice("Check-in saved on this tablet and waiting to sync.");
-        onChange?.();
+        const checkin = await saveOfflineCheckin(member);
+        if (checkin.already_checked_in) toast.info(`${member.name} was already checked in today; no duplicate was recorded.`);
+        else {
+          toast.success(`Check-in saved offline for ${member.name}`);
+          setOfflineNotice("Check-in saved on this tablet and waiting to sync.");
+          onChange?.();
+        }
       } catch (error) { toast.error(error.message || "Could not save check-in offline."); }
       return;
     }
     try {
-      await axios.post(`${API}/admin/members/${member.id}/checkin`, {}, opts);
-      toast.success(`${member.name} checked in`);
+      const { data } = await axios.post(`${API}/admin/members/${member.id}/checkin`, {}, opts);
+      if (data.already_checked_in) toast.info(`${member.name} was already checked in today; no duplicate was recorded.`);
+      else toast.success(`${member.name} checked in`);
       void load();
       onChange?.();
     } catch (error) {
