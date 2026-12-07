@@ -66,6 +66,9 @@ const ScanResult = ({ r }) => {
           {r.already_checked_in && `Already checked in at ${fmtDateTime(r.checked_in_at)}`}
           {!r.checked_in && !r.already_checked_in && "Not checked in"}
         </p>
+        {r.checked_in && r.sms_status && <p className="text-xs text-muted-foreground" data-testid="scan-checkin-sms-status">
+          SMS: {r.sms_status === "accepted" ? "TextBee accepted the check-in notice." : r.sms_status === "not requested" ? "Not sent; SMS consent was not recorded." : r.sms_status === "not configured" ? "Not sent; configure TextBee in Management → Notifications." : r.sms_status.startsWith("failed") ? "Could not be sent; check internet and TextBee setup." : "Check-in saved; SMS status is unavailable."}
+        </p>}
         {r.offline && <p className="mt-2 text-xs font-semibold text-warn">Saved on this tablet · waiting to sync</p>}
       </div>
     </div>

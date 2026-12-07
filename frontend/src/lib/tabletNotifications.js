@@ -7,6 +7,8 @@ export const getTabletNotificationSettings = () => TabletMessaging.getStatus();
 
 export const saveTabletNotificationSettings = (settings) => TabletMessaging.saveSettings(settings);
 
+export const sendTabletCheckinSms = (member) => TabletMessaging.sendCheckinSms({ member });
+
 export async function sendTabletRegistrationMessages(member, channels = {}) {
   const qrDataUrl = await QRCode.toDataURL(`VFIT:${member.qr_token}`, {
     errorCorrectionLevel: "H",

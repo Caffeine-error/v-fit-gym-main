@@ -1,6 +1,6 @@
 import { Capacitor } from "@capacitor/core";
 import { CapacitorSQLite, SQLiteConnection } from "@capacitor-community/sqlite";
-import { sendTabletRegistrationMessages } from "@/lib/tabletNotifications";
+import { sendTabletCheckinSms, sendTabletRegistrationMessages } from "@/lib/tabletNotifications";
 
 const DATABASE = "vfit_gym_tablet";
 const SESSION_KEY = "vfit-tablet-session";
@@ -355,7 +355,7 @@ export async function handleTabletApi(config) {
       const cutoff = Date.now() - 2 * 60 * 60 * 1000;
       const recent = (await getCheckins()).find((row) => row.member_id === member.id && new Date(row.at).getTime() >= cutoff);
       if (recent) { result.already_checked_in = true; result.checked_in_at = recent.at; }
-      else { const checkin = await recordMemberCheckin(member); result.checked_in = true; result.checked_in_at = checkin.at; }
+      else { const checkin = await recordMemberCheckin(member); result.checked_in = true; result.checked_in_at = checkin.at; result.sms_status = checkin.sms_status; }
     }
     return result;
   }
@@ -374,7 +374,23 @@ export async function handleTabletApi(config) {
 
 async function recordMemberCheckin(member) {
   if (statusOf(member) !== "active") { const error = new Error("Membership is not active. Payment first — no payment, no gym."); error.status = 400; throw error; }
-  return recordCheckin({ member_id: member.id, name: member.name, kind: "member", amount: 0 });
+  const checkin = await recordCheckin({ member_id: member.id, name: member.name, kind: "member", amount: 0 });
+  if (!member.sms_consent) {
+    checkin.sms_status = "not requested";
+    await run("UPDATE checkins SET data = ? WHERE id = ?", [json(checkin), checkin.id]);
+    return checkin;
+  }
+
+  checkin.sms_status = "queued";
+  await run("UPDATE checkins SET data = ? WHERE id = ?", [json(checkin), checkin.id]);
+  try {
+    const delivery = await sendTabletCheckinSms(member);
+    checkin.sms_status = delivery.smsStatus || "not sent";
+  } catch (error) {
+    checkin.sms_status = `failed: ${error.message || "delivery failed"}`;
+  }
+  await run("UPDATE checkins SET data = ? WHERE id = ?", [json(checkin), checkin.id]);
+  return checkin;
 }
 
 async function createStats() {

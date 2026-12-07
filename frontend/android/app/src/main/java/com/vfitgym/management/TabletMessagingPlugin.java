@@ -139,6 +139,38 @@ public class TabletMessagingPlugin extends Plugin {
         });
     }
 
+    @PluginMethod
+    public void sendCheckinSms(PluginCall call) {
+        JSObject member = call.getObject("member");
+        if (member == null) {
+            call.reject("Member details are missing.");
+            return;
+        }
+        executor.execute(() -> {
+            JSObject result = new JSObject();
+            try {
+                if (!member.getBoolean("sms_consent", false) || member.getString("mobile", "").trim().isEmpty()) {
+                    result.put("smsStatus", "not requested");
+                } else {
+                    JSONObject config = readConfig();
+                    if (config.optString("textbeeApiKey", "").isEmpty()) {
+                        result.put("smsStatus", "not configured");
+                    } else {
+                        try {
+                            sendTextbeeCheckin(config, member);
+                            result.put("smsStatus", "accepted");
+                        } catch (Exception error) {
+                            result.put("smsStatus", "failed: " + safeMessage(error));
+                        }
+                    }
+                }
+                call.resolve(result);
+            } catch (Exception error) {
+                call.reject("Could not load the saved TextBee settings.", error);
+            }
+        });
+    }
+
     private void sendGmail(JSONObject config, JSObject member, String qrPngBase64, String stage) throws Exception {
         final String sender = config.getString("gmailAddress");
         final String password = config.getString("gmailAppPassword");
@@ -222,6 +254,23 @@ public class TabletMessagingPlugin extends Plugin {
         String message = active
                 ? "V-Fit Gym: Payment confirmed. Ref " + member.getString("ref_code", "") + " is ACTIVE until " + member.getString("end_date", "") + ". Show your QR at check-in."
                 : "V-Fit Gym: Registration is pending payment. Ref " + member.getString("ref_code", "") + ", " + member.getString("plan_name", "Membership") + " ₱" + member.optInt("total", 0) + " due at the gym. Pay to activate.";
+        sendTextbeeMessage(config, mobile, message);
+    }
+
+    private void sendTextbeeCheckin(JSONObject config, JSObject member) throws Exception {
+        String mobile = member.getString("mobile", "").replaceAll("\\D", "");
+        if (mobile.startsWith("0") && mobile.length() == 11) mobile = "+63" + mobile.substring(1);
+        else if (mobile.startsWith("63") && mobile.length() == 12) mobile = "+" + mobile;
+        else if (mobile.length() == 10 && mobile.startsWith("9")) mobile = "+63" + mobile;
+        if (!mobile.startsWith("+")) throw new IllegalArgumentException("Mobile number must use a Philippine number format");
+        String fullName = member.getString("name", "Member").trim();
+        String firstName = fullName.isEmpty() ? "Member" : fullName.split("\\s+")[0];
+        String message = "V-Fit Gym: Hi " + firstName + ", your check-in was recorded. Ref "
+                + member.getString("ref_code", "") + ". Have a great workout!";
+        sendTextbeeMessage(config, mobile, message);
+    }
+
+    private void sendTextbeeMessage(JSONObject config, String mobile, String message) throws Exception {
         JSONObject payload = new JSONObject();
         payload.put("recipients", new JSONArray().put(mobile));
         payload.put("message", message);
